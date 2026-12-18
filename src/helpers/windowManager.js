@@ -9,6 +9,7 @@ class WindowManager {
     this.historyWindow = null;
     this.settingsWindow = null;
     this.typelessIndicatorWindow = null; // TypeLess 錄音指示器視窗
+    this.copilotWindow = null; // Live Co-Pilot 桌面懸浮按鈕視窗
     this.isQuitting = false; // 用於判斷是否真正退出
     this._miniRepaintTimer = null; // 迷你模式期間的低頻重繪心跳（防閒置鬼影）
     this.isMini = false; // 視窗目前是否為迷你尺寸（渲染端重載後用來重新同步）
@@ -829,6 +830,62 @@ class WindowManager {
     }
   }
 
+  // Live Co-Pilot 獨立透明置頂迷你浮動藥丸視窗（focusable: false，不搶前景 App 焦點）
+  async createCopilotWindow() {
+    if (this.copilotWindow && !this.copilotWindow.isDestroyed()) {
+      return this.copilotWindow;
+    }
+
+    const { screen } = require("electron");
+    const wa = screen.getPrimaryDisplay().workArea;
+    const windowWidth = 264;
+    const windowHeight = 64;
+
+    this.copilotWindow = new BrowserWindow({
+      width: windowWidth,
+      height: windowHeight,
+      x: wa.x + wa.width - windowWidth - 20,
+      y: wa.y + wa.height - windowHeight - 16,
+      frame: false,
+      transparent: true,
+      alwaysOnTop: true,
+      resizable: false,
+      movable: true,
+      skipTaskbar: true,
+      focusable: false,
+      hasShadow: false,
+      show: false,
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        backgroundThrottling: false,
+        preload: path.join(__dirname, "..", "copilot-preload.js"),
+      },
+    });
+
+    try {
+      this.copilotWindow.setAlwaysOnTop(true, "screen-saver");
+      this.copilotWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    } catch (e) { /* ignore */ }
+
+    this.copilotWindow.once("ready-to-show", () => {
+      if (this.copilotWindow && !this.copilotWindow.isDestroyed()) {
+        this.copilotWindow.showInactive();
+      }
+    });
+
+    this.copilotWindow.webContents.on("console-message", (_e, level, message) => {
+      if (level >= 2) console.log("[copilot-window] " + message);
+    });
+
+    this.copilotWindow.on("closed", () => {
+      this.copilotWindow = null;
+    });
+
+    await this.copilotWindow.loadFile(path.join(__dirname, "..", "copilot-button.html"));
+    return this.copilotWindow;
+  }
+
   closeAllWindows() {
     if (this.mainWindow) {
       this.mainWindow.close();
@@ -844,6 +901,9 @@ class WindowManager {
     }
     if (this.typelessIndicatorWindow) {
       this.typelessIndicatorWindow.close();
+    }
+    if (this.copilotWindow) {
+      this.copilotWindow.close();
     }
   }
 }

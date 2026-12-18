@@ -47,6 +47,7 @@ const TrayManager = require("./src/helpers/tray");
 const HotkeyManager = require("./src/helpers/hotkeyManager");
 const IPCHandlers = require("./src/helpers/ipcHandlers");
 const { TypelessManager } = require("./src/helpers/typelessManager");
+const { FreefallCopilot } = require("./src/helpers/freefallCopilot");
 
 // 设置生产环境PATH
 function setupProductionPath() {
@@ -330,6 +331,7 @@ const clipboardManager = new ClipboardManager(logger); // 传递logger实例
 const sherpaManager = new SherpaManager(logger); // 传递logger实例
 const hotkeyManager = new HotkeyManager();
 const typelessManager = new TypelessManager(logger);
+const freefallCopilot = new FreefallCopilot({ logger });
 
 // 初始化数据库
 const dataDirectory = environmentManager.ensureDataDirectory();
@@ -370,6 +372,7 @@ async function startApp() {
       windowManager,
       hotkeyManager,
       typelessManager,
+      freefallCopilot,
       statsReporter,
       logger,
     });
@@ -516,6 +519,36 @@ async function startApp() {
   await trayManager.createTray();
   logger.info('系统托盘设置完成');
 
+  // 建立 Live Co-Pilot 桌面懸浮按鈕並註冊全域熱鍵 Option+Space (Alt+Space)
+  try {
+    await windowManager.createCopilotWindow();
+    logger.info('✅ Live Co-Pilot 懸浮按鈕視窗建立成功');
+  } catch (error) {
+    logger.warn('建立 Live Co-Pilot 懸浮按鈕失敗（不影響主功能）:', error.message);
+  }
+
+  try {
+    let lastCopilotToggleAt = 0;
+    const registered = globalShortcut.register("Alt+Space", () => {
+      const now = Date.now();
+      if (now - lastCopilotToggleAt < 250) return;
+      lastCopilotToggleAt = now;
+      if (windowManager.copilotWindow && !windowManager.copilotWindow.isDestroyed()) {
+        try { windowManager.copilotWindow.showInactive(); } catch (e) { /* ignore */ }
+      }
+      freefallCopilot.toggle().catch((err) => {
+        logger.warn('Co-Pilot 切換失敗:', err && err.message ? err.message : err);
+      });
+    });
+    if (registered) {
+      logger.info('✅ Live Co-Pilot 全域熱鍵 Alt+Space (Option+Space) 註冊成功');
+    } else {
+      logger.warn('⚠️ Live Co-Pilot 全域熱鍵 Alt+Space 註冊失敗（可能已被其他程式佔用）');
+    }
+  } catch (error) {
+    logger.warn('註冊 Live Co-Pilot 全域熱鍵異常:', error.message);
+  }
+
   logger.info('应用启动完成');
 }
 
@@ -580,6 +613,9 @@ app.on("before-quit", () => {
 app.on("will-quit", () => {
   globalShortcut.unregisterAll();
   typelessManager.cleanup();
+  try {
+    freefallCopilot.cancel({ deactivate: true }).catch(() => {});
+  } catch (e) { /* ignore */ }
 });
 
 // 导出管理器供其他模块使用
@@ -592,5 +628,6 @@ module.exports = {
   trayManager,
   hotkeyManager,
   typelessManager,
+  freefallCopilot,
   logger
 };

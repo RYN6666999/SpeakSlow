@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SlimeFleet Co-Pilot</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Noto Sans TC", sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .pill {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 248px;
+      height: 48px;
+      padding: 0 10px 0 8px;
+      border-radius: 999px;
+      background: rgba(18, 22, 28, 0.88);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+      color: #f3f6fa;
+      transition: border-color 180ms ease, background 180ms ease, box-shadow 180ms ease;
+    }
+
+    .pill[data-phase="listening"] {
+      border-color: rgba(52, 211, 153, 0.7);
+      box-shadow: 0 8px 26px rgba(16, 185, 129, 0.28);
+    }
+
+    .pill[data-phase="transcribing"] {
+      border-color: rgba(251, 191, 36, 0.72);
+      box-shadow: 0 8px 26px rgba(245, 158, 11, 0.25);
+    }
+
+    .pill[data-phase="executing"] {
+      border-color: rgba(56, 189, 248, 0.8);
+      box-shadow: 0 8px 26px rgba(14, 165, 233, 0.3);
+    }
+
+    .pill[data-phase="blocked"] {
+      border-color: rgba(244, 114, 182, 0.75);
+      box-shadow: 0 8px 24px rgba(236, 72, 153, 0.25);
+    }
+
+    .pill[data-phase="error"] {
+      border-color: rgba(248, 113, 113, 0.75);
+    }
+
+    .drag-handle {
+      -webkit-app-region: drag;
+      width: 14px;
+      height: 28px;
+      display: grid;
+      grid-template-columns: repeat(2, 3px);
+      grid-template-rows: repeat(3, 3px);
+      gap: 3px;
+      align-content: center;
+      justify-content: center;
+      opacity: 0.42;
+      cursor: grab;
+      flex-shrink: 0;
+    }
+
+    .drag-handle:hover {
+      opacity: 0.8;
+    }
+
+    .drag-handle span {
+      width: 3px;
+      height: 3px;
+      border-radius: 50%;
+      background: #cbd5e1;
+    }
+
+    .main-btn {
+      -webkit-app-region: no-drag;
+      flex: 1;
+      min-width: 0;
+      height: 36px;
+      border: none;
+      background: transparent;
+      color: inherit;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      text-align: left;
+      padding: 0 2px;
+      outline: none;
+    }
+
+    .badge {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      flex-shrink: 0;
+      background: rgba(255, 255, 255, 0.08);
+      transition: background 180ms ease;
+    }
+
+    .pill[data-phase="listening"] .badge {
+      background: rgba(16, 185, 129, 0.24);
+      animation: pulse-ring 1.6s infinite;
+    }
+
+    .pill[data-phase="executing"] .badge {
+      background: rgba(14, 165, 233, 0.26);
+    }
+
+    .pill[data-phase="blocked"] .badge {
+      background: rgba(236, 72, 153, 0.22);
+    }
+
+    @keyframes pulse-ring {
+      0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.45); }
+      70% { box-shadow: 0 0 0 7px rgba(52, 211, 153, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+    }
+
+    .text-col {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      line-height: 1.2;
+    }
+
+    .title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #f8fafc;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .subtitle {
+      font-size: 10px;
+      color: #94a3b8;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 1px;
+    }
+
+    .meter {
+      display: none;
+      align-items: flex-end;
+      gap: 2px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+
+    .pill[data-active="true"] .meter {
+      display: flex;
+    }
+
+    .meter-bar {
+      width: 2.5px;
+      height: 4px;
+      border-radius: 2px;
+      background: #34d399;
+      transition: height 80ms ease;
+    }
+
+    .stop-btn {
+      -webkit-app-region: no-drag;
+      display: none;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: none;
+      background: rgba(239, 68, 68, 0.22);
+      color: #fca5a5;
+      font-size: 10px;
+      cursor: pointer;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .stop-btn:hover {
+      background: rgba(239, 68, 68, 0.85);
+      color: #ffffff;
+    }
+
+    .pill[data-active="true"] .stop-btn {
+      display: flex;
+    }
+  </style>
+</head>
+<body>
+  <div class="pill" id="pill" data-active="false" data-phase="idle">
+    <div class="drag-handle" title="拖曳移動位置">
+      <span></span><span></span>
+      <span></span><span></span>
+      <span></span><span></span>
+    </div>
+
+    <button class="main-btn" id="toggleBtn" type="button" title="點擊或按 Option+Space 切換連續語音副駕駛">
+      <div class="badge" id="badge">●</div>
+      <div class="text-col">
+        <div class="title" id="title">副駕駛</div>
+        <div class="subtitle" id="subtitle">⌥Space 開啟</div>
+      </div>
+    </button>
+
+    <div class="meter" id="meter" aria-hidden="true">
+      <div class="meter-bar" id="bar1"></div>
+      <div class="meter-bar" id="bar2"></div>
+      <div class="meter-bar" id="bar3"></div>
+    </div>
+
+    <button class="stop-btn" id="stopBtn" type="button" title="秒停 Freefall 並關閉收音">■</button>
+  </div>
+
+  <script>
+    (function () {
+      const pill = document.getElementById("pill");
+      const badge = document.getElementById("badge");
+      const titleEl = document.getElementById("title");
+      const subtitleEl = document.getElementById("subtitle");
+      const toggleBtn = document.getElementById("toggleBtn");
+      const stopBtn = document.getElementById("stopBtn");
+      const bars = [
+        document.getElementById("bar1"),
+        document.getElementById("bar2"),
+        document.getElementById("bar3"),
+      ];
+
+      // ── VAD 與音訊串流參數（共用現有 paraformer-zh，0 額外記憶體） ──
+      const TARGET_SAMPLE_RATE = 16000;
+      const VAD_RMS_THRESHOLD = 0.015;
+      const SILENCE_PAUSE_MS = 750;
+      const MIN_SPEECH_MS = 280;
+      const MAX_UTTERANCE_MS = 14000;
+      const PRE_ROLL_CHUNKS = 3;
+
+      let currentState = { active: false, phase: "idle", lastStatusText: "待機", lastTranscript: "" };
+      let mediaStream = null;
+      let audioContext = null;
+      let sourceNode = null;
+      let processorNode = null;
+      let capturing = false;
+
+      let preRoll = [];
+      let speechChunks = [];
+      let inSpeech = false;
+      let speechStartAt = 0;
+      let lastVoiceAt = 0;
+
+      function downsampleTo16k(float32Data, inputSampleRate) {
+        if (!inputSampleRate || inputSampleRate === TARGET_SAMPLE_RATE) {
+          const out = new Int16Array(float32Data.length);
+          for (let i = 0; i < float32Data.length; i++) {
+            const s = Math.max(-1, Math.min(1, float32Data[i]));
+            out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+          }
+          return out;
+        }
+        const ratio = inputSampleRate / TARGET_SAMPLE_RATE;
+        const outLen = Math.max(1, Math.round(float32Data.length / ratio));
+        const out = new Int16Array(outLen);
+        let offsetResult = 0;
+        let offsetBuffer = 0;
+        while (offsetResult < outLen) {
+          const nextOffsetBuffer = Math.min(
+            float32Data.length,
+            Math.round((offsetResult + 1) * ratio)
+          );
+          let accum = 0;
+          let count = 0;
+          for (let i = offsetBuffer; i < nextOffsetBuffer; i++) {
+            accum += float32Data[i];
+            count++;
+          }
+          const avg = count > 0 ? accum / count : 0;
+          const s = Math.max(-1, Math.min(1, avg));
+          out[offsetResult] = s < 0 ? s * 0x8000 : s * 0x7fff;
+          offsetResult++;
+          offsetBuffer = nextOffsetBuffer;
+        }
+        return out;
+      }
+
+      function encodeWav(int16Chunks, sampleRate) {
+        let totalSamples = 0;
+        for (let i = 0; i < int16Chunks.length; i++) {
+          totalSamples += int16Chunks[i].length;
+        }
+        const dataByteLength = totalSamples * 2;
+        const buffer = new ArrayBuffer(44 + dataByteLength);
+        const view = new DataView(buffer);
+
+        const writeStr = (offset, str) => {
+          for (let i = 0; i < str.length; i++) {
+            view.setUint8(offset + i, str.charCodeAt(i));
+          }
+        };
+
+        writeStr(0, "RIFF");
+        view.setUint32(4, 36 + dataByteLength, true);
+        writeStr(8, "WAVE");
+        writeStr(12, "fmt ");
+        view.setUint32(16, 16, true); // PCM chunk size
+        view.setUint16(20, 1, true);  // PCM format
+        view.setUint16(22, 1, true);  // mono
+        view.setUint32(24, sampleRate, true);
+        view.setUint32(28, sampleRate * 2, true); // byte rate
+        view.setUint16(32, 2, true);  // block align
+        view.setUint16(34, 16, true); // bits per sample
+        writeStr(36, "data");
+        view.setUint32(40, dataByteLength, true);
+
+        const pcmOut = new Int16Array(buffer, 44, totalSamples);
+        let offset = 0;
+        for (let i = 0; i < int16Chunks.length; i++) {
+          pcmOut.set(int16Chunks[i], offset);
+          offset += int16Chunks[i].length;
+        }
+        return new Uint8Array(buffer);
+      }
+
+      function updateMeter(rms) {
+        const norm = Math.min(1, rms / 0.08);
+        const heights = [
+          Math.max(3, Math.round(4 + norm * 8)),
+          Math.max(3, Math.round(4 + norm * 11)),
+          Math.max(3, Math.round(4 + norm * 7)),
+        ];
+        for (let i = 0; i < bars.length; i++) {
+          bars[i].style.height = heights[i] + "px";
+        }
+      }
+
+      function flushUtterance() {
+        const chunks = speechChunks;
+        const durationMs = lastVoiceAt - speechStartAt;
+        speechChunks = [];
+        inSpeech = false;
+        speechStartAt = 0;
+        lastVoiceAt = 0;
+
+        if (!capturing || !chunks.length || durationMs < MIN_SPEECH_MS) {
+          return;
+        }
+
+        const wavBytes = encodeWav(chunks, TARGET_SAMPLE_RATE);
+        window.copilotAPI.transcribeUtterance(wavBytes).catch((err) => {
+          console.error("[copilot-ui] transcribeUtterance error:", err);
+        });
+      }
+
+      async function startAudioCapture() {
+        if (capturing) return;
+        capturing = true;
+        preRoll = [];
+        speechChunks = [];
+        inSpeech = false;
+        speechStartAt = 0;
+        lastVoiceAt = 0;
+
+        try {
+          mediaStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              sampleRate: TARGET_SAMPLE_RATE,
+              channelCount: 1,
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+
+          if (!capturing) {
+            stopAudioCapture();
+            return;
+          }
+
+          audioContext = new (window.AudioContext || window.webkitAudioContext)({
+            sampleRate: TARGET_SAMPLE_RATE,
+          });
+          sourceNode = audioContext.createMediaStreamSource(mediaStream);
+          processorNode = audioContext.createScriptProcessor(2048, 1, 1);
+
+          processorNode.onaudioprocess = (event) => {
+            if (!capturing) return;
+            const input = event.inputBuffer.getChannelData(0);
+
+            let sum = 0;
+            for (let i = 0; i < input.length; i++) {
+              sum += input[i] * input[i];
+            }
+            const rms = Math.sqrt(sum / input.length);
+            updateMeter(rms);
+
+            const pcm16 = downsampleTo16k(input, audioContext.sampleRate);
+            const now = Date.now();
+
+            if (rms >= VAD_RMS_THRESHOLD) {
+              if (!inSpeech) {
+                inSpeech = true;
+                speechStartAt = now;
+                speechChunks = preRoll.slice();
+                preRoll = [];
+              }
+              lastVoiceAt = now;
+              speechChunks.push(pcm16);
+
+              if (now - speechStartAt >= MAX_UTTERANCE_MS) {
+                flushUtterance();
+              }
+            } else if (inSpeech) {
+              speechChunks.push(pcm16);
+              if (now - lastVoiceAt >= SILENCE_PAUSE_MS) {
+                flushUtterance();
+              }
+            } else {
+              preRoll.push(pcm16);
+              if (preRoll.length > PRE_ROLL_CHUNKS) {
+                preRoll.shift();
+              }
+            }
+          };
+
+          sourceNode.connect(processorNode);
+          processorNode.connect(audioContext.destination);
+        } catch (err) {
+          console.error("[copilot-ui] 麥克風啟動失敗:", err);
+          subtitleEl.textContent = "麥克風啟動失敗";
+          capturing = false;
+        }
+      }
+
+      function stopAudioCapture() {
+        capturing = false;
+        preRoll = [];
+        speechChunks = [];
+        inSpeech = false;
+        speechStartAt = 0;
+        lastVoiceAt = 0;
+        updateMeter(0);
+
+        try {
+          if (processorNode) {
+            processorNode.onaudioprocess = null;
+            processorNode.disconnect();
+          }
+        } catch {}
+        try {
+          if (sourceNode) sourceNode.disconnect();
+        } catch {}
+        try {
+          if (audioContext && audioContext.state !== "closed") {
+            audioContext.close();
+          }
+        } catch {}
+        try {
+          if (mediaStream) {
+            mediaStream.getTracks().forEach((t) => t.stop());
+          }
+        } catch {}
+
+        processorNode = null;
+        sourceNode = null;
+        audioContext = null;
+        mediaStream = null;
+      }
+
+      function renderState(state) {
+        currentState = state || currentState;
+        const active = Boolean(currentState.active);
+        const phase = currentState.phase || (active ? "listening" : "idle");
+
+        pill.setAttribute("data-active", active ? "true" : "false");
+        pill.setAttribute("data-phase", phase);
+
+        if (!active) {
+          badge.textContent = "●";
+          titleEl.textContent = "副駕駛";
+          subtitleEl.textContent =
+            currentState.lastStatusText && currentState.lastStatusText !== "待機"
+              ? currentState.lastStatusText
+              : "⌥Space 開啟";
+          stopAudioCapture();
+          return;
+        }
+
+        // 開啟中：確保麥克風持續監聽
+        startAudioCapture();
+
+        if (phase === "executing") {
+          badge.textContent = "🖱️";
+          titleEl.textContent = currentState.lastTranscript || "Freefall 執行中";
+          subtitleEl.textContent = currentState.lastStatusText || "滑鼠代操中...";
+        } else if (phase === "transcribing") {
+          badge.textContent = "🎙️";
+          titleEl.textContent = "辨識語音中...";
+          subtitleEl.textContent = currentState.lastTranscript || "說「停」可隨時急煞";
+        } else if (phase === "blocked") {
+          badge.textContent = "🛡️";
+          titleEl.textContent = "敏感視窗已保護";
+          subtitleEl.textContent = "請切換至白名單 App";
+        } else if (phase === "error") {
+          badge.textContent = "⚠️";
+          titleEl.textContent = currentState.lastStatusText || "執行失敗";
+          subtitleEl.textContent = currentState.lastError || "繼續聆聽下一句";
+        } else {
+          badge.textContent = "🎙️";
+          titleEl.textContent = currentState.lastTranscript || "連續副駕駛中";
+          subtitleEl.textContent = currentState.lastStatusText || "講完停頓即執行";
+        }
+      }
+
+      toggleBtn.addEventListener("click", () => {
+        window.copilotAPI.toggle().catch((err) => {
+          console.error("[copilot-ui] toggle error:", err);
+        });
+      });
+
+      stopBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        window.copilotAPI.cancel().catch((err) => {
+          console.error("[copilot-ui] cancel error:", err);
+        });
+      });
+
+      window.copilotAPI.onStateChanged(renderState);
+      window.copilotAPI.getState().then(renderState).catch(() => {});
+    })();
+  </script>
+</body>
+</html>
