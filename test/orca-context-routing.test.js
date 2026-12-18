@@ -21,7 +21,7 @@ test('classifyAppProfile: SlimeFleetConsole 短口述路由至 orca_engineering'
   assert.equal(res.restateEnabled, false);
 });
 
-test('classifyAppProfile: SlimeFleetConsole 長口述路由至 orca_braindump 並啟用 Restate', () => {
+test('classifyAppProfile: SlimeFleetConsole 長口述維持 orca_engineering 忠實校對且停用 Restate', () => {
   const longDump =
     '我想要把聲聲慢改造成 Orca 專屬的語音前門，先不要動 Rust，維持 Node 加極薄 Swift helper，然後前景在 SlimeFleetConsole 或 Terminal 的時候自動注入視窗標題，長口述幫我整理成目標跟限制，不對等等，還要支援連按兩下直接打七六七七派單給史萊姆跟 Discord。';
   const res = classifyAppProfile(
@@ -30,8 +30,8 @@ test('classifyAppProfile: SlimeFleetConsole 長口述路由至 orca_braindump �
     { baseMode: 'optimize', restateEnabled: true }
   );
   assert.equal(res.profile, 'engineering');
-  assert.equal(res.effectiveMode, 'orca_braindump');
-  assert.equal(res.restateEnabled, true);
+  assert.equal(res.effectiveMode, 'orca_engineering');
+  assert.equal(res.restateEnabled, false);
 });
 
 test('classifyAppProfile: 瀏覽器 Gemini 分頁命中工程／AI 艙', () => {
@@ -119,11 +119,12 @@ test('buildPrompts: 工程 prompt 正確注入視窗標題與個人詞庫', () =
   assert.ok(prompts.orca_braindump.includes('SlimeFleetConsole'));
   assert.ok(prompts.orca_braindump.includes('SPEC-0010'));
   assert.ok(prompts.orca_braindump.includes('GBrain'));
-  assert.ok(prompts.orca_braindump.includes(RESTATE_ACCEPTANCE_LINE));
+  assert.equal(prompts.orca_braindump.includes(RESTATE_ACCEPTANCE_LINE), false);
+  assert.equal(prompts.orca_braindump.includes('**目標**'), false);
   assert.ok(prompts.chat_casual.includes('自然、簡短、道地'));
 });
 
-test('AITextProcessor: SlimeFleetConsole 長口述自動走 orca_braindump 並保證尾端附 Restate', async () => {
+test('AITextProcessor: SlimeFleetConsole 長口述維持 orca_engineering 忠實校對且不附 Restate', async () => {
   const capturedPayloads = [];
   const logged = [];
   const fakeDb = {
@@ -175,9 +176,9 @@ test('AITextProcessor: SlimeFleetConsole 長口述自動走 orca_braindump 並�
 
   assert.equal(res.success, true);
   assert.equal(res.routeProfile, 'engineering');
-  assert.equal(res.effectiveMode, 'orca_braindump');
-  assert.ok(res.text.endsWith(RESTATE_ACCEPTANCE_LINE));
-  assert.ok(capturedPayloads[0].messages[1].content.includes('Lauren Tan'));
+  assert.equal(res.effectiveMode, 'orca_engineering');
+  assert.equal(res.text.endsWith(RESTATE_ACCEPTANCE_LINE), false);
+  assert.equal(capturedPayloads[0].messages[1].content.includes('**目標**'), false);
 
   const serializedLogs = JSON.stringify(logged);
   assert.equal(serializedLogs.includes('sk-test-secret-do-not-log'), false);
