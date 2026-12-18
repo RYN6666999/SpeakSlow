@@ -497,14 +497,8 @@ async function startApp() {
     logger.error("创建主窗口时出错:", error);
   }
 
-  // 创建控制面板窗口
-  try {
-    logger.info('创建控制面板窗口...');
-    await windowManager.createControlPanelWindow();
-    logger.info('控制面板窗口创建成功');
-  } catch (error) {
-    logger.error("创建控制面板窗口时出错:", error);
-  }
+  // 控制面板視窗改為延遲建立（8GB RAM 節省策略：點開才建，避免啟動時多養一顆閒置 Chromium Renderer 與重複麥克風預熱）
+  logger.info('控制面板視窗採延遲建立（按需載入，節省常駐記憶體）');
 
   // 设置托盘
   logger.info('设置系统托盘...');
