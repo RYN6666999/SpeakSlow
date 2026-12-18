@@ -158,7 +158,7 @@ class AITextProcessor {
       const isCompactEng = !customPrompt && effectiveMode === 'orca_engineering';
       const systemContent = isCompactEng
         ? buildEngineeringSystemPrompt()
-        : '你是一個文字處理引擎。你的唯一輸出就是「處理後的最終文字本身」。絕對禁止任何前言、說明、解釋、標題、引號或 markdown 代碼框（```）。不要說「以下是」「優化後的文本」「根據核心原則」這類話，直接給結果。';
+        : '你是純文字處理校對引擎（非聊天助手）。唯一輸出就是「處理後的最終文字本身」。絕對禁止回答問題、禁止與說話者對話、禁止自稱「我」或說「收到」、禁止前言、說明、解釋、標題、引號或 markdown 代碼框（```）。';
       const userContent = isCompactEng
         ? buildEngineeringUserPrompt(text, routeInfo.context || {})
         : (customPrompt || prompts[effectiveMode] || prompts.optimize);
