@@ -204,10 +204,10 @@ module.exports = function register(ctx) {
         return { success: false, error: "TypeLess 管理器未初始化" };
       }
 
-      // TypeLess 使用「單擊切換」。觸發鍵預設右 Alt + 右 Ctrl,使用者可在設定頁更換
-      //（issue #12:右 Alt/右 Ctrl 會跟其他軟體衝突)。從 DB 讀目前選擇,未設定則用預設。
+      // 從 DB 讀觸發鍵與操作模式（'toggle' 單擊切換 | 'hold' 按住說話）
       const triggerId = await ctx.databaseManager.getSetting('typeless_trigger', 'default');
-      ctx.typelessManager.setTriggerById(triggerId);
+      const triggerMode = await ctx.databaseManager.getSetting('typeless_mode', 'toggle');
+      ctx.typelessManager.setTriggerById(triggerId, triggerMode);
 
       // 設置回調函數
       ctx.typelessManager.setCallbacks({
@@ -221,6 +221,10 @@ module.exports = function register(ctx) {
             ctx.logger.info('TypeLess: 儲存前景視窗結果:', result);
           } catch (err) {
             ctx.logger.warn('TypeLess: 儲存前景視窗失敗:', err.message);
+          }
+          // Orca M1：非同步抓取前景 App 上下文（超時 100ms 靜默降級，不阻斷錄音啟動）
+          if (ctx.aiProcessor?.captureRecordingContext) {
+            ctx.aiProcessor.captureRecordingContext().catch(() => {});
           }
           // 顯示錄音指示器視窗
           if (ctx.windowManager) {
@@ -338,7 +342,8 @@ module.exports = function register(ctx) {
       if (!ctx.typelessManager) {
         return { success: false, error: "TypeLess 管理器未初始化" };
       }
-      ctx.typelessManager.setTriggerById(triggerId);
+      const triggerMode = await ctx.databaseManager.getSetting('typeless_mode', 'toggle');
+      ctx.typelessManager.setTriggerById(triggerId, triggerMode);
       await ctx.databaseManager.setSetting('typeless_trigger', triggerId);
       return { success: true };
     } catch (error) {

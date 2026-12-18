@@ -12,6 +12,7 @@ const TYPELESS_TRIGGER_PRESETS = {
   default: [UiohookKey.AltRight, UiohookKey.CtrlRight],
   ctrlRight: [UiohookKey.CtrlRight],
   altRight: [UiohookKey.AltRight],
+  metaRight: [UiohookKey.MetaRight],
   f8: [UiohookKey.F8],
   f9: [UiohookKey.F9],
   f10: [UiohookKey.F10],
@@ -71,13 +72,19 @@ class TypelessManager {
   }
 
   /**
-   * 檢查修飾鍵是否匹配
+   * 檢查修飾鍵是否匹配（若觸發鍵本身就是修飾鍵如 AltRight/CtrlRight/MetaRight，
+   * uiohook-napi 在 keydown 時會同時帶上該修飾旗標，需排除自身以免 hold 模式誤擋）
    */
   checkModifiers(event) {
-    const ctrlMatch = this.modifiers.ctrl === (event.ctrlKey || false);
-    const shiftMatch = this.modifiers.shift === (event.shiftKey || false);
-    const altMatch = this.modifiers.alt === (event.altKey || false);
-    const metaMatch = this.modifiers.meta === (event.metaKey || false);
+    const isCtrlSelf = event.keycode === UiohookKey.Ctrl || event.keycode === UiohookKey.CtrlRight;
+    const isShiftSelf = event.keycode === UiohookKey.Shift || event.keycode === UiohookKey.ShiftRight;
+    const isAltSelf = event.keycode === UiohookKey.Alt || event.keycode === UiohookKey.AltRight;
+    const isMetaSelf = event.keycode === UiohookKey.Meta || event.keycode === UiohookKey.MetaRight;
+
+    const ctrlMatch = isCtrlSelf ? true : this.modifiers.ctrl === (event.ctrlKey || false);
+    const shiftMatch = isShiftSelf ? true : this.modifiers.shift === (event.shiftKey || false);
+    const altMatch = isAltSelf ? true : this.modifiers.alt === (event.altKey || false);
+    const metaMatch = isMetaSelf ? true : this.modifiers.meta === (event.metaKey || false);
 
     return ctrlMatch && shiftMatch && altMatch && metaMatch;
   }
@@ -142,8 +149,11 @@ class TypelessManager {
       return;
     }
 
-    // hold 模式：按住說話（需檢查修飾鍵）
-    if (this.checkModifiers(event)) {
+    // hold 模式：按住說話。只有在設定了組合鍵修飾鍵（如 Cmd+Shift+Space）時才檢查修飾鍵；
+    // 單鍵觸發（如 altRight / ctrlRight）不檢查外部修飾旗標，避免 CGEvent 送出 Cmd+V 後
+    // libuiohook 殘留 stale metaKey 旗標導致之後按觸發鍵完全沒反應。
+    const needsModifierCheck = this.modifiers.ctrl || this.modifiers.shift || this.modifiers.alt || this.modifiers.meta;
+    if (!needsModifierCheck || this.checkModifiers(event)) {
       // 連按兩下（兩次都是極短的點按）= 切換剪貼簿
       if (this.lastShortTapAt && now - this.lastShortTapAt <= this.doubleTapWindow) {
         this.lastShortTapAt = 0;
@@ -308,17 +318,22 @@ class TypelessManager {
   }
 
   /**
-   * 依預設 id 設定「單擊切換」觸發鍵(issue #12:可自訂,避開與其他軟體衝突）。
+   * 依預設 id 設定觸發鍵與模式（'toggle' 單擊切換 | 'hold' 按住說話）。
    * 未知 id 退回預設(右 Alt + 右 Ctrl)。即時生效,不需重新 enable。
    */
-  setTriggerById(id) {
+  setTriggerById(id, mode = null) {
     const keys = TYPELESS_TRIGGER_PRESETS[id] || TYPELESS_TRIGGER_PRESETS.default;
     this.triggerKeys = keys;
     this.modifiers = { ctrl: false, shift: false, alt: false, meta: false };
-    this.mode = 'toggle';
+    if (mode === 'hold' || mode === 'toggle') {
+      this.mode = mode;
+    } else if (!this.mode) {
+      this.mode = 'toggle';
+    }
     this.isActive = false;
+    this.isKeyDown = false;
     this.triggerHeld = false;
-    this.safeLog('info', `TypeLess 觸發鍵設為「${id}」`, { triggerKeys: keys });
+    this.safeLog('info', `TypeLess 觸發鍵設為「${id}」（模式: ${this.mode}）`, { triggerKeys: keys, mode: this.mode });
   }
 
   /**

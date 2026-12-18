@@ -1,6 +1,10 @@
 const clipboardText = require("./clipboardText");
 const { getShared } = require("./clipboardSwap");
-const { spawn, execSync, execFileSync } = require("child_process");
+const { spawn, execSync, execFileSync, execFile } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+
+const MACOS_PASTE_BIN = path.resolve(__dirname, "../../native/bin/macos-paste");
 
 class ClipboardManager {
   constructor(logger) {
@@ -306,7 +310,17 @@ class ClipboardManager {
   // 快速：還原焦點到先前視窗並貼上（Ctrl+V）
   focusAndPasteFast() {
     if (process.platform === "linux") return this._xdoKeys(["ctrl+v"]);
-    if (process.platform === "darwin") return this._macFocusKeystroke(['keystroke "v" using command down']);
+    if (process.platform === "darwin") {
+      if (this._hasNativeMacPasteBin()) {
+        try {
+          execFileSync(MACOS_PASTE_BIN, ["paste", ...this._buildNativeTargetArgs()], { timeout: 1000 });
+          return true;
+        } catch (e) {
+          this.safeLog("⚠️ 原生 Swift 快速貼上失敗，回退 osascript", e.message);
+        }
+      }
+      return this._macFocusKeystroke(['keystroke "v" using command down']);
+    }
     const ps = this._ensurePsShell();
     if (!ps) return false;
     return this._psSend(
@@ -535,7 +549,7 @@ class ClipboardManager {
         }
 
         this.safeLog("✅ 权限已授予，尝试粘贴");
-        return await this.pasteMacOS(originalClipboard);
+        return await this.pasteMacOS(originalClipboard, keepDictation);
       } else {
         // Linux
         return await this.pasteLinux(originalClipboard);
@@ -545,8 +559,57 @@ class ClipboardManager {
     }
   }
 
-  async pasteMacOS(originalClipboard) {
-    // 貼上前先把焦點還原到熱鍵觸發前的 app（否則會貼到本程式視窗）by webeasyplay PR #3
+  _hasNativeMacPasteBin() {
+    try {
+      return fs.existsSync(MACOS_PASTE_BIN);
+    } catch {
+      return false;
+    }
+  }
+
+  _buildNativeTargetArgs() {
+    const args = [];
+    const target = this.previousMacForegroundApp;
+    if (target && target.pid) args.push("--pid", String(target.pid));
+    if (target && target.bundleId) args.push("--bundle", String(target.bundleId));
+    return args;
+  }
+
+  _scheduleMacClipboardRestore(originalClipboard, keepDictation) {
+    if (keepDictation) {
+      this.safeLog("📋 聽寫文字留在剪貼簿（連按兩下觸發鍵可換回原本的內容）");
+      return;
+    }
+    setTimeout(() => {
+      clipboardText.writeText(originalClipboard).then(() => {
+        this.safeLog("🔄 原始剪贴板内容已恢复");
+      }).catch(() => {});
+    }, 100);
+  }
+
+  async pasteMacOS(originalClipboard, keepDictation = false) {
+    // 優先走極薄原生 Swift CGEvent helper（聚焦判斷 + 物理鍵碼 Cmd+V，不受注音輸入法干擾，< 30ms）
+    if (this._hasNativeMacPasteBin()) {
+      const t0 = Date.now();
+      const args = ["paste", ...this._buildNativeTargetArgs()];
+      const nativeOk = await new Promise((resolve) => {
+        execFile(MACOS_PASTE_BIN, args, { timeout: 2500 }, (err) => {
+          if (err) {
+            this.safeLog(`⚠️ 原生 Swift CGEvent 貼上失敗，回退 osascript: ${err.message}`);
+            resolve(false);
+          } else {
+            resolve(true);
+          }
+        });
+      });
+      if (nativeOk) {
+        this.safeLog(`⚡ 原生 Swift CGEvent 貼上完成 (${Date.now() - t0}ms)`);
+        this._scheduleMacClipboardRestore(originalClipboard, keepDictation);
+        return;
+      }
+    }
+
+    // 回退路徑：舊版 osascript 還原焦點 + Cmd+V
     if (this.previousMacForegroundApp) {
       const restoreResult = await this.restoreMacOSForegroundApp();
       if (restoreResult.success) {
@@ -556,11 +619,11 @@ class ClipboardManager {
       }
     }
 
-    await new Promise((resolve) => setTimeout(resolve, 120));
-    return await this.sendMacOSPaste(originalClipboard);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    return await this.sendMacOSPaste(originalClipboard, keepDictation);
   }
 
-  async sendMacOSPaste(originalClipboard) {
+  async sendMacOSPaste(originalClipboard, keepDictation = false) {
     return new Promise((resolve, reject) => {
       const pasteProcess = spawn("osascript", [
         "-e",
@@ -578,13 +641,7 @@ class ClipboardManager {
 
         if (code === 0) {
           this.safeLog("✅ 通过 Cmd+V 模拟成功粘贴文本");
-          if (!keepDictation) {
-            setTimeout(() => {
-              clipboardText.writeText(originalClipboard).then(() => {
-                this.safeLog("🔄 原始剪贴板内容已恢复");
-              });
-            }, 100);
-          }
+          this._scheduleMacClipboardRestore(originalClipboard, keepDictation);
           resolve();
         } else {
           const errorMsg = `粘贴失败 (代码 ${code})。文本已复制到剪贴板 - 请手动使用 Cmd+V 粘贴。`;
@@ -676,6 +733,20 @@ class ClipboardManager {
 
   async checkAccessibilityPermissions() {
     if (process.platform !== "darwin") return true;
+
+    // 優先使用 Electron 原生 API（< 1ms，避免每次貼上都 spawn osascript 拖掉 ~215ms）
+    try {
+      const { systemPreferences } = require("electron");
+      if (systemPreferences && typeof systemPreferences.isTrustedAccessibilityClient === "function") {
+        const trusted = systemPreferences.isTrustedAccessibilityClient(false);
+        if (!trusted) {
+          this.showAccessibilityDialog("not allowed assistive access");
+        }
+        return trusted;
+      }
+    } catch {
+      // 非 Electron 環境（例如單元測試）回退至 osascript
+    }
 
     return new Promise((resolve) => {
       // 检查辅助功能权限
@@ -1018,11 +1089,56 @@ class ClipboardManager {
   }
 
   /**
-   * 發送 Enter 鍵（完全信任模式：貼上後自動送出）
-   * @returns {Promise<{success: boolean}>}
+   * 檢查目標前景 App 是否在自動 Enter 白名單內（macOS 依 bundleId 或 app name 不分大小寫比對）
+   * @param {string[]|null|undefined} allowlist - 空陣列或未設定時不限制（相容舊行為）
+   * @returns {{allowed: boolean, target: {bundleId?: string, name?: string}|null}}
    */
-  async sendEnter() {
+  isAutoEnterAllowed(allowlist) {
+    if (!Array.isArray(allowlist) || allowlist.length === 0) {
+      return { allowed: true, target: this.previousMacForegroundApp || null };
+    }
+    const normalized = allowlist
+      .map((s) => String(s || "").trim().toLowerCase())
+      .filter(Boolean);
+    if (normalized.length === 0) {
+      return { allowed: true, target: this.previousMacForegroundApp || null };
+    }
+
+    let target = this.previousMacForegroundApp || null;
+    if (process.platform === "darwin" && (!target || (!target.bundleId && !target.name))) {
+      try {
+        const saved = this.saveMacOSForegroundApp();
+        if (saved && saved.success && saved.target) target = saved.target;
+      } catch { /* ignore */ }
+    }
+    if (!target) {
+      return { allowed: false, target: null };
+    }
+    const bid = String(target.bundleId || "").trim().toLowerCase();
+    const name = String(target.name || "").trim().toLowerCase();
+    const allowed = normalized.some((entry) => entry === bid || entry === name);
+    return { allowed, target };
+  }
+
+  /**
+   * 發送 Enter 鍵（完全信任模式：貼上後自動送出）
+   * @param {{allowlist?: string[]}} [options]
+   * @returns {Promise<{success: boolean, skipped?: boolean}>}
+   */
+  async sendEnter(options = {}) {
     try {
+      const { allowlist } = options || {};
+      if (process.platform === "darwin" && Array.isArray(allowlist) && allowlist.length > 0) {
+        const check = this.isAutoEnterAllowed(allowlist);
+        if (!check.allowed) {
+          const label = check.target ? `${check.target.name || "unknown"} (${check.target.bundleId || ""})` : "unknown";
+          this.safeLog(`⏭️ 跳過自動送出 Enter（前景 App「${label}」不在白名單內）`);
+          return { success: true, skipped: true, reason: "not_in_allowlist" };
+        }
+        // 等目標輸入框完成貼上渲染再送出 Enter，避免 Lag 時先送出空訊息
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+
       this.safeLog("⏎ 發送 Enter 鍵（完全信任模式）");
 
       if (process.platform === "win32") {
@@ -1068,6 +1184,18 @@ class ClipboardManager {
   }
 
   async sendEnterMacOS() {
+    if (this._hasNativeMacPasteBin()) {
+      const nativeOk = await new Promise((resolve) => {
+        execFile(MACOS_PASTE_BIN, ["enter", ...this._buildNativeTargetArgs()], { timeout: 2500 }, (err) => {
+          resolve(!err);
+        });
+      });
+      if (nativeOk) {
+        this.safeLog("⚡ Enter 鍵發送成功 (原生 Swift CGEvent)");
+        return { success: true };
+      }
+    }
+
     return new Promise((resolve) => {
       const enterProcess = spawn("osascript", [
         "-e",
@@ -1114,6 +1242,27 @@ class ClipboardManager {
 
   // ===== macOS：存/還原前景 app（讓熱鍵錄音後貼回原本視窗）by webeasyplay PR #3 =====
   saveMacOSForegroundApp() {
+    // 優先使用極薄原生 Swift binary（~10ms，取代原本阻塞 260~1000ms 的 osascript）
+    if (this._hasNativeMacPasteBin()) {
+      try {
+        const raw = execFileSync(MACOS_PASTE_BIN, ["frontmost"], {
+          encoding: "utf8",
+          timeout: 200,
+        }).trim();
+        const parsed = JSON.parse(raw);
+        const bundleId = String(parsed.bundleId || "").trim();
+        const name = String(parsed.appName || "").trim();
+        const pid = parsed.pid ? String(parsed.pid) : "";
+        if (bundleId || name || pid) {
+          this.previousMacForegroundApp = { bundleId, name, pid };
+          this.safeLog(`💾 已儲存 macOS 前景 app (native): ${name || bundleId || pid}`);
+          return { success: true, platform: "darwin", target: this.previousMacForegroundApp };
+        }
+      } catch (error) {
+        this.safeLog(`⚠️ 原生儲存 macOS 前景 app 失敗，回退 osascript: ${error.message}`);
+      }
+    }
+
     try {
       const script = `
         tell application "System Events"

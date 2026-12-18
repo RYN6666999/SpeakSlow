@@ -1,8 +1,22 @@
+const { ORCA_DOMAIN_GLOSSARY, RESTATE_ACCEPTANCE_LINE } = require('./activeContext');
+
+function formatContextHints(context = {}) {
+  const lines = [];
+  if (context.appName) lines.push(`- 當前前景應用：${context.appName}`);
+  if (context.windowTitle) lines.push(`- 當前視窗標題：${context.windowTitle}`);
+  lines.push(`- 常見專案與專有名詞（遇同音錯字優先還原）：${ORCA_DOMAIN_GLOSSARY.join('、')}`);
+  return lines.join('\n');
+}
+
 /**
  * AI 潤飾 prompt（資料層）— 從 ipcHandlers/processTextWithAI 抽出。
- * mode: format / correct / optimize / optimize_long / summarize / enhance
+ * mode: format / correct / optimize / optimize_long / summarize / enhance / orca_engineering / orca_braindump / chat_casual
  */
-function buildPrompts(text) {
+function buildPrompts(text, options = {}) {
+  const contextHints = formatContextHints(options.context);
+  const restateRule = options.restateEnabled
+    ? `\n- **Restate 驗收尾句（必加）**：在輸出最尾端空一行後，固定附上這句原文：「${RESTATE_ACCEPTANCE_LINE}」`
+    : '';
   return {
         format: `请将以下文本进行格式化，添加适当的段落分隔，使其更易阅读：\n\n${text}`,
         correct: `请纠正以下文本中的语法错误、错别字和语音识别错误，保持原意不变：\n\n${text}`,
@@ -118,8 +132,79 @@ ${text}
 原始文本：
 ${text}
 
-请直接返回优化后的文本，不需要解释过程。`
+请直接返回优化后的文本，不需要解释过程。`,
+        orca_engineering: `# 角色與目標
+你是專為軟體工程師與 AI 協作艙設計的語音潤飾引擎。將以下口述文字整理成精準、乾淨、保留台灣晶晶體技術用語的指令或說明。
+
+# 前景上下文線索（僅用於糾正同音錯字，嚴禁自行編造未說的內容）
+${contextHints}
+
+# 處理原則
+1. **折疊中途反悔與口吃**：保留最終決定，刪掉「呃、然後、那個、不對應該說」等贅詞。
+2. **保留晶晶體與技術名詞**：英文術語、檔名、Port、API 路徑、品牌與專案名一律保留原文不翻譯。
+3. **高頻同音地雷還原**：遇除錯／提問語境時，「和解？」→「何解？」；軟體／開發／GitHub 語境「專欄」→「專案」；「開座」→「開做」；「對話匡」→「對話框」；鍵盤語境「見／鰎」→「鍵」；「巴格」→「bug」；「恩特」→「Enter」。
+4. **精準簡潔（Speakly 保原味原則）**：只修同音錯字、標點與技術名詞，保持說話者原本的直接語氣與立場，不腦補、不硬加多餘寒暄或過度書面腔。
+5. **空白保護**：若輸入為空或只有雜音，回傳空字串。
+
+原始文本：
+\`\`\`
+${text}
+\`\`\`
+
+請直接返回潤飾後的最終文字，不要加任何前言、解釋或代碼框。`,
+        orca_braindump: `# 角色與目標
+你是 Lauren Tan 工作流專用的「長口述 Brain-Dump 結構化整理引擎」。說話者正在對工程工具或 AI 助手進行大段口述，請將其雜亂的口述整理成清晰、可直接執行的結構化需求。
+
+# 前景上下文線索（僅用於糾正同音錯字，嚴禁憑空補充未提及的需求）
+${contextHints}
+
+# 處理原則
+1. **徹底折疊中途反悔**：若說話者說到一半改口（「等等、不對、算了改成…」），只保留最終定案，完全刪除作廢的想法。
+2. **結構化輸出**：依語意整理為清楚的精簡區塊（僅在原文有對應內容時才列該區塊，切勿硬湊）：
+   - **目標**：一句話講清楚要做什麼。
+   - **脈絡與細節**：關鍵背景、對象檔案／系統或具體步驟（條列）。
+   - **限制與邊界**：不可碰的東西、約束條件或驗收標準（若原文有提）。
+3. **保留台灣繁中與晶晶體**：技術名詞、產品名、英文縮寫一律保留原文不翻譯。
+4. **嚴禁腦補**：不可添加說話者沒提到的技術細節或假設。${restateRule}
+
+原始文本：
+\`\`\`
+${text}
+\`\`\`
+
+請直接返回整理後的結構化文字，不要加任何前言或額外說明。`,
+        chat_casual: `# 角色與目標
+你是即時通訊（Discord / LINE / Slack）語音潤飾助手。將以下口述整理成自然、簡短、道地的台灣繁體中文口語訊息。
+
+# 處理原則
+1. **短句自然**：像平常在群組或私訊打字一樣，自然好讀、不生硬。
+2. **去掉過度書面腔與多餘條列**：不要硬轉成公文或「一、二、三」正式報告格式（除非對方真的在列清單）。
+3. **去贅詞與折疊反悔**：刪掉「呃、嗯、就是說」與說錯改口的前半句，保留最終意思與原本的語氣詞（喔、啦、吧、欸）。
+4. **保留中英夾雜**：常見英文詞彙與產品名保留原文。
+5. **空白保護**：輸入為空或僅雜音時回傳空字串。
+
+原始文本：
+\`\`\`
+${text}
+\`\`\`
+
+請直接返回整理後的聊天訊息，不要包含任何解釋或引號。`
       };
 }
 
-module.exports = { buildPrompts };
+function buildEngineeringSystemPrompt() {
+  return [
+    '你是台灣軟體工程師的語音潤飾引擎。唯一輸出就是最終文字，嚴禁前言、解釋或代碼框。',
+    `常見名詞（遇同音錯字優先還原）：${ORCA_DOMAIN_GLOSSARY.join('、')}`,
+    '原則：1.折疊口吃與中途反悔（如不對、算了改成）2.英文術語、檔名、Port、品牌不翻譯 3.同音還原：除錯提問「和解？」→「何解？」；開發語境「專欄/磚暗/磚藍」→「專案」；「開座」→「開做」；「對話匡」→「對話框」；鍵盤「見/鰎」→「鍵」；「巴格」→「bug」；「恩特」→「Enter」4.保原味口氣不腦補，空白或雜音回傳空字串。',
+  ].join('\n');
+}
+
+function buildEngineeringUserPrompt(text, context = {}) {
+  const ctx = [];
+  if (context.appName) ctx.push(context.appName);
+  if (context.windowTitle) ctx.push(context.windowTitle);
+  return ctx.length ? `[前景:${ctx.join(' / ')}]\n${text}` : text;
+}
+
+module.exports = { buildPrompts, buildEngineeringSystemPrompt, buildEngineeringUserPrompt };

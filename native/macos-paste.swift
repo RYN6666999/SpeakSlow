@@ -28,6 +28,24 @@ func emitFrontmost() {
     }
 }
 
+func waitUntilFrontmost(pid: Int32?, bundleId: String?, timeoutMs: Int = 250) {
+    let stepUs: useconds_t = 10_000 // 10ms
+    let maxSteps = max(1, timeoutMs / 10)
+    for _ in 0..<maxSteps {
+        if let front = NSWorkspace.shared.frontmostApplication {
+            if let targetPid = pid, targetPid > 0, front.processIdentifier == targetPid {
+                usleep(25_000) // settle 25ms after window becomes frontmost
+                return
+            }
+            if let bid = bundleId, !bid.isEmpty, front.bundleIdentifier == bid {
+                usleep(25_000)
+                return
+            }
+        }
+        usleep(stepUs)
+    }
+}
+
 func activateIfNeeded(pid: Int32?, bundleId: String?) {
     let currentPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
     if let targetPid = pid, targetPid > 0 {
@@ -36,7 +54,7 @@ func activateIfNeeded(pid: Int32?, bundleId: String?) {
         }
         if let app = NSRunningApplication(processIdentifier: targetPid) {
             app.activate()
-            usleep(18_000)
+            waitUntilFrontmost(pid: targetPid, bundleId: nil)
             return
         }
     }
@@ -47,8 +65,22 @@ func activateIfNeeded(pid: Int32?, bundleId: String?) {
         }
         if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first {
             app.activate()
-            usleep(18_000)
+            waitUntilFrontmost(pid: nil, bundleId: bid)
         }
+    }
+}
+
+/// Wait briefly if physical Option/Control/Shift is still held down (e.g. Right Alt trigger release lag)
+func waitForConflictingModifiersToClear(maxWaitMs: Int = 180) {
+    let conflicting: CGEventFlags = [.maskAlternate, .maskControl, .maskShift]
+    let stepUs: useconds_t = 15_000 // 15ms
+    let maxSteps = max(1, maxWaitMs / 15)
+    for _ in 0..<maxSteps {
+        let flags = CGEventSource.flagsState(.hidSystemState)
+        if flags.intersection(conflicting).isEmpty {
+            return
+        }
+        usleep(stepUs)
     }
 }
 
@@ -57,7 +89,10 @@ func postCmdKey(virtualKey: CGKeyCode) -> Bool {
         fputs("AXIsProcessTrusted=false\n", stderr)
         return false
     }
-    let source = CGEventSource(stateID: .hidSystemState)
+    waitForConflictingModifiersToClear()
+
+    // Use .privateState so synthetic Cmd+V never inherits lingering physical Option/Ctrl flags
+    let source = CGEventSource(stateID: .privateState)
     let cmdKey: CGKeyCode = 55 // kVK_Command (Left Command)
 
     guard let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: cmdKey, keyDown: true),
@@ -73,13 +108,13 @@ func postCmdKey(virtualKey: CGKeyCode) -> Bool {
     cmdUp.flags = []
 
     cmdDown.post(tap: .cghidEventTap)
-    usleep(3_000)
+    usleep(12_000)
     keyDown.post(tap: .cghidEventTap)
-    usleep(5_000)
+    usleep(18_000)
     keyUp.post(tap: .cghidEventTap)
-    usleep(3_000)
+    usleep(12_000)
     cmdUp.post(tap: .cghidEventTap)
-    usleep(4_000)
+    usleep(10_000)
     return true
 }
 
@@ -88,7 +123,9 @@ func postPlainKey(virtualKey: CGKeyCode) -> Bool {
         fputs("AXIsProcessTrusted=false\n", stderr)
         return false
     }
-    let source = CGEventSource(stateID: .hidSystemState)
+    waitForConflictingModifiersToClear()
+
+    let source = CGEventSource(stateID: .privateState)
     guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: virtualKey, keyDown: true),
           let keyUp = CGEvent(keyboardEventSource: source, virtualKey: virtualKey, keyDown: false) else {
         return false
@@ -96,9 +133,9 @@ func postPlainKey(virtualKey: CGKeyCode) -> Bool {
     keyDown.flags = []
     keyUp.flags = []
     keyDown.post(tap: .cghidEventTap)
-    usleep(5_000)
+    usleep(15_000)
     keyUp.post(tap: .cghidEventTap)
-    usleep(4_000)
+    usleep(10_000)
     return true
 }
 

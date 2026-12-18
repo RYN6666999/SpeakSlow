@@ -30,9 +30,17 @@ module.exports = function register(ctx) {
     return ctx.clipboardManager.pasteText(text, { consoleInputMode, clipboardAfterPaste });
   });
 
-  // 發送 Enter 鍵（完全信任模式）
+  // 發送 Enter 鍵（完全信任模式：支援依前景 App 白名單過濾，避免在聊天/信件軟體誤送）
+  const DEFAULT_AUTO_ENTER_ALLOWLIST = ["com.brave.Browser"];
   ipcMain.handle("send-enter", async () => {
-    return ctx.clipboardManager.sendEnter();
+    let allowlist = DEFAULT_AUTO_ENTER_ALLOWLIST;
+    try {
+      const saved = ctx.databaseManager?.getSetting?.("auto_enter_allowlist", DEFAULT_AUTO_ENTER_ALLOWLIST);
+      if (Array.isArray(saved)) {
+        allowlist = saved;
+      }
+    } catch (e) { /* 讀取失敗就用預設白名單 */ }
+    return ctx.clipboardManager.sendEnter({ allowlist });
   });
 
   ipcMain.handle("insert-text-directly", async (event, text) => {

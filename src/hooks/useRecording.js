@@ -22,6 +22,8 @@ export const useRecording = (modelStatus) => {
   const noticeSeqRef = useRef(0);
 
   const streamRef = useRef(null);
+  const warmStreamRef = useRef(null); // 預熱常駐的麥克風 stream，消除每次按鍵 0.8~1s CoreAudio 冷啟動吃字
+  const warmKeyRef = useRef('');      // 記錄預熱 stream 對應的 `${savedMicId}|${agcOn}`
   const audioContextRef = useRef(null);
   const processorRef = useRef(null);
   const sourceRef = useRef(null);
@@ -79,22 +81,77 @@ export const useRecording = (modelStatus) => {
   // 麥克風權限狀態快取
   const micPermissionRef = useRef('unknown');
 
-  // 預查詢麥克風權限狀態
+  // 預查詢麥克風權限狀態，已授權時在背景預熱麥克風 stream（避免第一次按住錄音開頭吃字）
   useEffect(() => {
+    let cancelled = false;
+    const prewarmMic = async () => {
+      if (cancelled || !navigator.mediaDevices?.getUserMedia) return;
+      try {
+        const savedMicId = (await window.electronAPI?.getSetting?.('mic_device_id', '')) || '';
+        const agcOn = (await window.electronAPI?.getSetting?.('mic_auto_gain', true)) !== false;
+        const key = `${savedMicId}|${agcOn}`;
+        if (warmStreamRef.current && warmKeyRef.current === key) {
+          const t0 = warmStreamRef.current.getAudioTracks?.()[0];
+          if (t0 && t0.readyState === 'live') return;
+        }
+        const constraints = {
+          sampleRate: 16000,
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: agcOn,
+        };
+        if (savedMicId) constraints.deviceId = { exact: savedMicId };
+        let s;
+        try {
+          s = await navigator.mediaDevices.getUserMedia({ audio: constraints });
+        } catch {
+          if (savedMicId) {
+            delete constraints.deviceId;
+            s = await navigator.mediaDevices.getUserMedia({ audio: constraints });
+          } else {
+            return;
+          }
+        }
+        if (cancelled) {
+          s.getTracks().forEach((tr) => tr.stop());
+          return;
+        }
+        warmStreamRef.current = s;
+        warmKeyRef.current = key;
+        if (window.electronAPI?.log) {
+          window.electronAPI.log('info', '🔥 麥克風背景預熱完成（常駐待命，0ms 起錄）');
+        }
+      } catch { /* 預熱失敗不影響正常錄音 */ }
+    };
+
     const checkMicPermission = async () => {
       if (navigator.permissions) {
         try {
           const result = await navigator.permissions.query({ name: 'microphone' });
           micPermissionRef.current = result.state;
+          if (result.state === 'granted') prewarmMic();
           result.onchange = () => {
             micPermissionRef.current = result.state;
+            if (result.state === 'granted') prewarmMic();
           };
         } catch (e) {
-          // 某些瀏覽器不支援 permissions API
+          // 某些瀏覽器不支援 permissions API，直接嘗試背景預熱
+          prewarmMic();
         }
+      } else {
+        prewarmMic();
       }
     };
     checkMicPermission();
+    return () => {
+      cancelled = true;
+      if (warmStreamRef.current) {
+        warmStreamRef.current.getTracks().forEach((tr) => tr.stop());
+        warmStreamRef.current = null;
+        warmKeyRef.current = '';
+      }
+    };
   }, []);
 
   // 清理資源
@@ -127,7 +184,10 @@ export const useRecording = (modelStatus) => {
       audioContextRef.current = null;
     }
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach(track => track.stop());
+      // 若為常駐預熱 stream 則保留不 stop，維持下次 0ms 秒錄；非預熱 stream 才釋放
+      if (streamRef.current !== warmStreamRef.current) {
+        streamRef.current.getTracks().forEach(track => track.stop());
+      }
       streamRef.current = null;
     }
     pcmBufferRef.current = [];
@@ -206,22 +266,41 @@ export const useRecording = (modelStatus) => {
         audioConstraints.deviceId = { exact: savedMicId };
       }
 
-      let stream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
-      } catch (err) {
-        // 指定的麥克風不在了（拔掉 / 換 USB 孔）→ 退回系統預設，別讓錄音直接掛掉
-        if (savedMicId) {
-          if (window.electronAPI?.log) window.electronAPI.log('warn', `指定的麥克風不可用，改用預設（本次啟動後不再重試這顆）: ${err.message}`);
-          micExactFailedRef.current = true;
-          delete audioConstraints.deviceId;
-          stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+      const desiredKey = `${savedMicId}|${agcOn}`;
+      let stream = null;
+      if (warmStreamRef.current && warmKeyRef.current === desiredKey) {
+        const warmTrack = warmStreamRef.current.getAudioTracks?.()[0];
+        if (warmTrack && warmTrack.readyState === 'live') {
+          stream = warmStreamRef.current;
         } else {
-          throw err;
+          warmStreamRef.current = null;
+          warmKeyRef.current = '';
         }
+      } else if (warmStreamRef.current && warmKeyRef.current !== desiredKey) {
+        warmStreamRef.current.getTracks().forEach((tr) => tr.stop());
+        warmStreamRef.current = null;
+        warmKeyRef.current = '';
       }
 
-      localStream = stream;
+      if (!stream) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+        } catch (err) {
+          // 指定的麥克風不在了（拔掉 / 換 USB 孔）→ 退回系統預設，別讓錄音直接掛掉
+          if (savedMicId) {
+            if (window.electronAPI?.log) window.electronAPI.log('warn', `指定的麥克風不可用，改用預設（本次啟動後不再重試這顆）: ${err.message}`);
+            micExactFailedRef.current = true;
+            delete audioConstraints.deviceId;
+            stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+          } else {
+            throw err;
+          }
+        }
+        warmStreamRef.current = stream;
+        warmKeyRef.current = desiredKey;
+      }
+
+      localStream = stream === warmStreamRef.current ? null : stream;
       // 慢速退回路徑可能在使用者按下停止之後才回來 → 這裡一定要攔
       if (stale()) { abandon('getUserMedia 回來太晚'); return; }
 
