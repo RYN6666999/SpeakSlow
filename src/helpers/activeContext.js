@@ -208,11 +208,11 @@ function classifyAppProfile(context, text = '', options = {}) {
     (isBrowser && BROWSER_AI_TITLE_RE.test(title));
 
   if (isEngineering) {
-    const isBraindump = baseMode === 'optimize_long' || textLen >= braindumpMinChars;
+    // 關閉 orca_braindump 強制模板改寫：長短句一律走忠實校對（orca_engineering），不加 restate 尾句
     return {
       profile: 'engineering',
-      effectiveMode: isBraindump ? 'orca_braindump' : 'orca_engineering',
-      restateEnabled: isBraindump && restateEnabled,
+      effectiveMode: 'orca_engineering',
+      restateEnabled: false,
       context: ctx,
     };
   }
