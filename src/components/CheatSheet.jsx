@@ -9,11 +9,31 @@ import { useTranslation } from "../i18n";
  * 這張表用全域熱鍵隨叫隨到，顯示使用者**實際設定**的按鍵而不是寫死的預設值。
  */
 
+const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent || "");
+
+function formatTriggerLabel(trg) {
+  if (!trg || trg === "default") return IS_MAC ? "右 ⌥ Option" : "右 Ctrl";
+  if (trg === "altRight") return IS_MAC ? "右 ⌥ Option" : "右 Alt";
+  if (trg === "ctrlRight") return IS_MAC ? "右 ⌃ Control" : "右 Ctrl";
+  if (trg === "metaRight") return IS_MAC ? "右 ⌘ Command" : "右 Meta";
+  return String(trg).toUpperCase();
+}
+
 function splitKeys(accelerator) {
   if (!accelerator) return [];
-  return accelerator
-    .replace(/CommandOrControl/gi, "Ctrl")
-    .replace(/CmdOrCtrl/gi, "Ctrl")
+  const normalized = IS_MAC
+    ? accelerator
+        .replace(/CommandOrControl/gi, "⌘")
+        .replace(/CmdOrCtrl/gi, "⌘")
+        .replace(/Command|Meta/gi, "⌘")
+        .replace(/Control|Ctrl/gi, "⌃")
+        .replace(/Shift/gi, "⇧")
+        .replace(/Alt|Option/gi, "⌥")
+        .replace(/Escape/gi, "Esc")
+    : accelerator
+        .replace(/CommandOrControl/gi, "Ctrl")
+        .replace(/CmdOrCtrl/gi, "Ctrl");
+  return normalized
     .split("+")
     .map((k) => k.trim())
     .filter(Boolean);
@@ -45,7 +65,7 @@ const Row = ({ label, keys, desc }) => (
 const CheatSheet = () => {
   const { t } = useTranslation();
   const [hotkeys, setHotkeys] = useState({});
-  const [trigger, setTrigger] = useState("右 Ctrl");
+  const [trigger, setTrigger] = useState(formatTriggerLabel("default"));
 
   useEffect(() => {
     (async () => {
@@ -55,7 +75,7 @@ const CheatSheet = () => {
       } catch (e) { /* 用預設顯示 */ }
       try {
         const trg = await window.electronAPI?.getSetting?.("typeless_trigger", "default");
-        if (trg && trg !== "default") setTrigger(String(trg).toUpperCase());
+        setTrigger(formatTriggerLabel(trg));
       } catch (e) { /* ignore */ }
     })();
   }, []);

@@ -100,6 +100,21 @@ const ORCA_DOMAIN_GLOSSARY = [
   'bug',
   'Lag',
   '房多多',
+  'Claude Code',
+  'Codex',
+  'Antigravity',
+  'Agent',
+  '@GG',
+  'Obsidian',
+  '獲利點',
+  '利潤點',
+  '開源',
+  '雙重授權',
+  'AGPLv3',
+  'Genspark',
+  'Muse',
+  'synthetic-panel',
+  'compute_dispatch',
 ];
 
 function normalizeContext(raw) {

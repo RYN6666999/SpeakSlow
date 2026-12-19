@@ -49,6 +49,7 @@ export default {
     typelessTriggerDefaultMac: 'Right Option (default)',
     typelessTriggerCtrlRight: 'Right Ctrl',
     typelessTriggerAltRight: 'Right Alt',
+    typelessTriggerMetaRight: 'Right ⌘ Command',
     autoFormatLists: 'Auto bullet list',
     autoFormatListsDesc: 'Turn spoken "first… second… third…" into a 1. 2. 3. list. Off by default (prone to false triggers).',
     autoLineBreak: 'Auto line break on pause',

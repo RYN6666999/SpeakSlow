@@ -10,12 +10,32 @@ import { useTranslation } from "../i18n";
  * 教學期間主行程會攔下這些快捷鍵（不執行實際動作），只回報「按對了」。
  */
 
-// 把 Electron accelerator 轉成好讀的按鍵塊："CommandOrControl+Shift+E" → ["Ctrl","Shift","E"]
+const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent || "");
+
+function formatTriggerLabel(trg) {
+  if (!trg || trg === "default") return IS_MAC ? "右 ⌥ Option" : "右 Ctrl / 右 Alt";
+  if (trg === "altRight") return IS_MAC ? "右 ⌥ Option" : "右 Alt";
+  if (trg === "ctrlRight") return IS_MAC ? "右 ⌃ Control" : "右 Ctrl";
+  if (trg === "metaRight") return IS_MAC ? "右 ⌘ Command" : "右 Meta";
+  return String(trg).toUpperCase();
+}
+
+// 把 Electron accelerator 轉成好讀的按鍵塊（macOS 顯示 ⌘ / ⇧ / ⌥）
 function splitKeys(accelerator) {
   if (!accelerator) return [];
-  return accelerator
-    .replace(/CommandOrControl/gi, "Ctrl")
-    .replace(/CmdOrCtrl/gi, "Ctrl")
+  const normalized = IS_MAC
+    ? accelerator
+        .replace(/CommandOrControl/gi, "⌘")
+        .replace(/CmdOrCtrl/gi, "⌘")
+        .replace(/Command|Meta/gi, "⌘")
+        .replace(/Control|Ctrl/gi, "⌃")
+        .replace(/Shift/gi, "⇧")
+        .replace(/Alt|Option/gi, "⌥")
+        .replace(/Escape/gi, "Esc")
+    : accelerator
+        .replace(/CommandOrControl/gi, "Ctrl")
+        .replace(/CmdOrCtrl/gi, "Ctrl");
+  return normalized
     .split("+")
     .map((k) => k.trim())
     .filter(Boolean);
@@ -39,7 +59,7 @@ const Onboarding = () => {
   const [done, setDone] = useState(false);     // 本步驟已按對（短暫顯示打勾後進下一步）
   const [finished, setFinished] = useState(false);
   const [hotkeys, setHotkeys] = useState({});
-  const [triggerLabel, setTriggerLabel] = useState("右 Ctrl / 右 Alt");
+  const [triggerLabel, setTriggerLabel] = useState(formatTriggerLabel("default"));
   const advanceTimer = useRef(null);
 
   // 讀使用者實際設定的快捷鍵（有人改過就該教改過的那組，不能教預設值）
@@ -51,7 +71,7 @@ const Onboarding = () => {
       } catch (e) { /* 用預設顯示 */ }
       try {
         const trig = await window.electronAPI?.getSetting?.("typeless_trigger", "default");
-        if (trig && trig !== "default") setTriggerLabel(String(trig).toUpperCase());
+        setTriggerLabel(formatTriggerLabel(trig));
       } catch (e) { /* ignore */ }
     })();
   }, []);
@@ -61,8 +81,8 @@ const Onboarding = () => {
   const steps = React.useMemo(() => [
     {
       actionId: "typeless-recording",
-      keys: splitKeys(triggerLabel === "右 Ctrl / 右 Alt" ? null : triggerLabel),
-      fallbackKeys: ["右 Ctrl"],
+      keys: [triggerLabel],
+      fallbackKeys: [IS_MAC ? "右 ⌥ Option" : "右 Ctrl"],
       title: t("onboarding.recordTitle"),
       desc: t("onboarding.recordDesc"),
     },
