@@ -29,6 +29,7 @@ const ENGINEERING_APPS = [
   'terminal',
   'com.apple.terminal',
   'iterm',
+  'iterm2',
   'com.googlecode.iterm2',
   'cursor',
   'com.todesktop.230313mzl4w4u92',
@@ -40,6 +41,14 @@ const ENGINEERING_APPS = [
   'warp',
   'ghostty',
   'xcode',
+  'obsidian',
+  'md.obsidian',
+  'antigravity',
+  'zed',
+  'wezterm',
+  'alacritty',
+  'kitty',
+  'windsurf',
 ];
 
 const CHAT_APPS = [
@@ -68,8 +77,15 @@ const BROWSER_APPS = [
   'comet',
 ];
 
-const BROWSER_AI_TITLE_RE = /\b(gemini|chatgpt|claude|github|pull request|issues|linear|notion)\b/i;
+const BROWSER_AI_TITLE_RE =
+  /\b(gemini|chatgpt|claude|github|pull request|issues|linear|notion|perplexity|deepseek|grok|kimi|manus|genspark|stackoverflow|localhost|127\.0\.0\.1|gitlab|vercel|modal|huggingface)\b/i;
 const BROWSER_CHAT_TITLE_RE = /\b(discord|slack|messenger|whatsapp|telegram)\b/i;
+
+const SELECTION_REWRITE_MIN_SELECTED_CHARS = 2;
+const SELECTION_REWRITE_MAX_SELECTED_CHARS = 4000;
+const SELECTION_REWRITE_MAX_INSTRUCTION_CHARS = 80;
+const SELECTION_REWRITE_INTENT_RE =
+  /(?:^(?:幫我|請幫我|請|麻煩)?(?:改|翻|縮|精簡|濃縮|摘要|總結|潤飾|潤色|重寫|擴寫|修順|整理|列點|條列|換成|轉成|變成|加上|去掉|刪除)|(?:改(?:得|成|為|一下|寫|順|正式|口語|禮貌|簡短|專業)|翻(?:譯|成)|精簡(?:一下|成|為)?|濃縮|摘要|總結|潤飾|潤色|重寫|擴寫|條列(?:出來|化)?|列點|(?:正式|口語|禮貌|委婉|簡短|專業|白話)一點|\b(?:translate|rewrite|summarize|condense|polish|shorten|formal|casual|fix grammar|bullet)\b))/i;
 
 const ORCA_DOMAIN_GLOSSARY = [
   'GBrain',
@@ -115,6 +131,22 @@ const ORCA_DOMAIN_GLOSSARY = [
   'Muse',
   'synthetic-panel',
   'compute_dispatch',
+  '程式語言',
+  'todo list',
+  'FloatingVoiceHUD',
+  'Swift',
+  'Electron',
+  'Tauri',
+  'Groq',
+  'Modal',
+  'Haru-4B',
+  'Rattle',
+  'Skypro',
+  'Freefall',
+  'BrowserMCP',
+  'PR',
+  'CLI',
+  'Spec',
 ];
 
 function normalizeContext(raw) {
@@ -178,10 +210,28 @@ function matchesAny(haystack, patterns) {
 }
 
 /**
- * 依據前景 App 與口述長度，決定潤飾路由：
- * - engineering + 長口述 -> orca_braindump（Lauren Tan 結構化＋restate）
- * - engineering + 短口述 -> orca_engineering（注入視窗線索＋專有名詞救錯字）
- * - chat -> chat_casual（自然台灣口語短句）
+ * 判斷是否屬於「選取文字 → 口說原地改寫」意圖：
+ * - 必須前景確實有選取文字（2..4000 字）
+ * - 口說指令簡短（2..80 字）且明確包含改寫／翻譯／精簡／語氣調整動詞
+ * - 保守判定，避免使用者只是剛好反白文字但想正常口說輸入時誤觸
+ */
+function isSelectionRewriteIntent(spokenText, selectedText) {
+  const sel = typeof selectedText === 'string' ? selectedText.trim() : '';
+  const cmd = typeof spokenText === 'string' ? spokenText.trim() : '';
+  if (sel.length < SELECTION_REWRITE_MIN_SELECTED_CHARS || sel.length > SELECTION_REWRITE_MAX_SELECTED_CHARS) {
+    return false;
+  }
+  if (cmd.length < 2 || cmd.length > SELECTION_REWRITE_MAX_INSTRUCTION_CHARS) {
+    return false;
+  }
+  return SELECTION_REWRITE_INTENT_RE.test(cmd);
+}
+
+/**
+ * 依據前景 App、選取文字與口述內容，決定潤飾路由：
+ * - selection_rewrite：前景有選取文字且口說為改寫／翻譯／精簡指令
+ * - engineering -> orca_engineering（注入視窗線索＋專有名詞救錯字）
+ * - chat -> chat_casual（自然台灣口語短句＋視窗標題線索）
  * - 其他／自身視窗／空上下文 -> 沿用 baseMode（optimize / optimize_long）
  */
 function classifyAppProfile(context, text = '', options = {}) {
@@ -191,6 +241,7 @@ function classifyAppProfile(context, text = '', options = {}) {
     ? options.braindumpMinChars
     : DEFAULT_BRAINDUMP_MIN_CHARS;
   const restateEnabled = options.restateEnabled !== false;
+  const selectionRewriteEnabled = options.selectionRewriteEnabled !== false;
 
   // 只對一般聽寫潤飾做自動路由；操作模式（summarize/condense/correct 等）不劫持
   if (baseMode !== 'optimize' && baseMode !== 'optimize_long') {
@@ -206,6 +257,15 @@ function classifyAppProfile(context, text = '', options = {}) {
     return {
       profile: 'default',
       effectiveMode: baseMode,
+      restateEnabled: false,
+      context: ctx,
+    };
+  }
+
+  if (selectionRewriteEnabled && isSelectionRewriteIntent(text, ctx.selectedText)) {
+    return {
+      profile: 'selection_rewrite',
+      effectiveMode: 'selection_rewrite',
       restateEnabled: false,
       context: ctx,
     };
@@ -273,8 +333,10 @@ module.exports = {
   RESTATE_ACCEPTANCE_LINE,
   ORCA_DOMAIN_GLOSSARY,
   EMPTY_CONTEXT,
+  SELECTION_REWRITE_INTENT_RE,
   normalizeContext,
   captureActiveContext,
+  isSelectionRewriteIntent,
   classifyAppProfile,
   ensureRestateLine,
 };
