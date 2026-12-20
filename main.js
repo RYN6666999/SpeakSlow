@@ -528,12 +528,14 @@ async function startApp() {
   await trayManager.createTray();
   logger.info('系统托盘设置完成');
 
-  // 建立 Live Co-Pilot 桌面懸浮按鈕並註冊全域熱鍵 Option+Space (Alt+Space)
-  try {
-    await windowManager.createCopilotWindow();
-    logger.info('✅ Live Co-Pilot 懸浮按鈕視窗建立成功');
-  } catch (error) {
-    logger.warn('建立 Live Co-Pilot 懸浮按鈕失敗（不影響主功能）:', error.message);
+  // 桌面「副駕駛 ⌥Space」浮動藥丸已整合至 Chrome 擴充插件（嘴部器官），預設不再顯示桌面懸浮條
+  if (process.env.SPEAKSLOW_ENABLE_COPILOT_PILL === '1') {
+    try {
+      await windowManager.createCopilotWindow();
+      logger.info('✅ Live Co-Pilot 懸浮按鈕視窗建立成功（手動啟用）');
+    } catch (error) {
+      logger.warn('建立 Live Co-Pilot 懸浮按鈕失敗（不影響主功能）:', error.message);
+    }
   }
 
   try {
@@ -542,20 +544,17 @@ async function startApp() {
       const now = Date.now();
       if (now - lastCopilotToggleAt < 250) return;
       lastCopilotToggleAt = now;
-      if (windowManager.copilotWindow && !windowManager.copilotWindow.isDestroyed()) {
-        try { windowManager.copilotWindow.showInactive(); } catch (e) { /* ignore */ }
-      }
-      freefallCopilot.toggle().catch((err) => {
-        logger.warn('Co-Pilot 切換失敗:', err && err.message ? err.message : err);
+      ggVoiceCallManager.openWindow().catch((err) => {
+        logger.warn('Option+Space 開啟 GG 語音通話失敗:', err && err.message ? err.message : err);
       });
     });
     if (registered) {
-      logger.info('✅ Live Co-Pilot 全域熱鍵 Alt+Space (Option+Space) 註冊成功');
+      logger.info('✅ GG 語音副駕駛全域熱鍵 Alt+Space (Option+Space) 註冊成功');
     } else {
-      logger.warn('⚠️ Live Co-Pilot 全域熱鍵 Alt+Space 註冊失敗（可能已被其他程式佔用）');
+      logger.warn('⚠️ 全域熱鍵 Alt+Space 註冊失敗（可能已被其他程式佔用）');
     }
   } catch (error) {
-    logger.warn('註冊 Live Co-Pilot 全域熱鍵異常:', error.message);
+    logger.warn('註冊全域熱鍵 Alt+Space 異常:', error.message);
   }
 
   logger.info('应用启动完成');
