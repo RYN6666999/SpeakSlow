@@ -44,6 +44,7 @@ const DatabaseManager = require("./src/helpers/database");
 const ClipboardManager = require("./src/helpers/clipboard");
 const SherpaManager = require("./src/helpers/sherpaManager");
 const TrayManager = require("./src/helpers/tray");
+const GGVoiceCallManager = require("./src/helpers/ggVoiceCallManager");
 const HotkeyManager = require("./src/helpers/hotkeyManager");
 const IPCHandlers = require("./src/helpers/ipcHandlers");
 const { TypelessManager } = require("./src/helpers/typelessManager");
@@ -298,6 +299,14 @@ function setupMacDockMenu() {
       },
     },
     {
+      label: "🌸 GG 語音通話（御女茉莉）",
+      click: () => {
+        ggVoiceCallManager.openWindow().catch((err) => {
+          logger.warn("開啟 GG 語音通話視窗失敗:", err && err.message ? err.message : err);
+        });
+      },
+    },
+    {
       label: "顯示主面板",
       click: () => {
         if (windowManager && windowManager.mainWindow) {
@@ -332,6 +341,7 @@ const sherpaManager = new SherpaManager(logger); // 传递logger实例
 const hotkeyManager = new HotkeyManager();
 const typelessManager = new TypelessManager(logger);
 const freefallCopilot = new FreefallCopilot({ logger });
+const ggVoiceCallManager = new GGVoiceCallManager(logger);
 
 // 初始化数据库
 const dataDirectory = environmentManager.ensureDataDirectory();
@@ -510,6 +520,11 @@ async function startApp() {
   trayManager.setCreateControlPanelCallback(() =>
     windowManager.createControlPanelWindow()
   );
+  trayManager.setOpenGGVoiceCallCallback(() => {
+    ggVoiceCallManager.openWindow().catch((err) => {
+      logger.warn('開啟 GG 語音通話視窗失敗:', err && err.message ? err.message : err);
+    });
+  });
   await trayManager.createTray();
   logger.info('系统托盘设置完成');
 
@@ -607,6 +622,7 @@ app.on("before-quit", () => {
 app.on("will-quit", () => {
   globalShortcut.unregisterAll();
   typelessManager.cleanup();
+  try { ggVoiceCallManager.stop(); } catch (e) { /* ignore */ }
   try {
     freefallCopilot.cancel({ deactivate: true }).catch(() => {});
   } catch (e) { /* ignore */ }
@@ -623,5 +639,6 @@ module.exports = {
   hotkeyManager,
   typelessManager,
   freefallCopilot,
+  ggVoiceCallManager,
   logger
 };

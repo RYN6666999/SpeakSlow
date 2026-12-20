@@ -8,7 +8,12 @@ class TrayManager {
     this.controlPanelWindow = null;
     this.createControlPanelCallback = null;
     this.windowManager = null;
+    this.openGGVoiceCallCallback = null;
     this.logger = logger;
+  }
+
+  setOpenGGVoiceCallCallback(callback) {
+    this.openGGVoiceCallCallback = callback;
   }
 
   setWindows(mainWindow, controlPanelWindow) {
@@ -92,6 +97,12 @@ class TrayManager {
             this.mainWindow.focus();
           }
         }
+      },
+      {
+        label: "🌸 GG 語音通話（御女茉莉）",
+        click: () => {
+          try { this.openGGVoiceCallCallback?.(); } catch (e) { /* ignore */ }
+        },
       },
       {
         label: "快捷鍵速查",
