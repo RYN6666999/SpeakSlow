@@ -56,3 +56,31 @@ export function checkRecordingSanity(totalSamples, sampleRate, elapsedMs) {
   }
   return { ok: true, ratio, audioSec, elapsedSec };
 }
+
+const BLUETOOTH_MIC_RE = /(airpods|bluetooth|hands-free|hfp|headset|buds|wf-1000|wh-1000|beats)/i;
+const BUILTIN_MIC_RE = /(macbook|built-in|內建|麥克風)/i;
+
+/**
+ * 當使用者未手動鎖定麥克風、且系統預設裝置是藍牙耳機（HFP 窄頻容易把子音壓糊）時，
+ * 自動改選 MacBook 內建麥克風的 deviceId，避免辨識率驟降。
+ * @param {Array<{kind?: string, deviceId?: string, label?: string}>} devices
+ * @returns {{deviceId: string, label: string, avoidedBluetooth: boolean} | null}
+ */
+export function pickPreferredBuiltInMic(devices = []) {
+  const inputs = (devices || []).filter((d) => d && d.kind === 'audioinput' && d.deviceId);
+  if (!inputs.length) return null;
+  const def = inputs.find((d) => d.deviceId === 'default') || inputs[0];
+  if (!BLUETOOTH_MIC_RE.test(def.label || '')) {
+    return null;
+  }
+  const builtIn = inputs.find(
+    (d) =>
+      d.deviceId !== 'default' &&
+      d.deviceId !== 'communications' &&
+      !BLUETOOTH_MIC_RE.test(d.label || '') &&
+      BUILTIN_MIC_RE.test(d.label || '') &&
+      !/iphone|blackhole|zoom|virtual/i.test(d.label || '')
+  );
+  if (!builtIn) return null;
+  return { deviceId: builtIn.deviceId, label: builtIn.label || '', avoidedBluetooth: true };
+}

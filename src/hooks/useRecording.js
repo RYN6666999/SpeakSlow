@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { checkRecordingSanity } from "../utils/recordingSanity.mjs";
+import { checkRecordingSanity, pickPreferredBuiltInMic } from "../utils/recordingSanity.mjs";
 import { classifyEmptyTranscription } from "../utils/micSignal.mjs";
 import { convertText, useTranslation } from '../i18n';
 
@@ -89,7 +89,18 @@ export const useRecording = (modelStatus) => {
       try {
         const savedMicId = (await window.electronAPI?.getSetting?.('mic_device_id', '')) || '';
         const agcOn = (await window.electronAPI?.getSetting?.('mic_auto_gain', true)) !== false;
-        const key = `${savedMicId}|${agcOn}`;
+        let effectiveMicId = savedMicId;
+        if (!effectiveMicId && navigator.mediaDevices?.enumerateDevices) {
+          try {
+            const devs = await navigator.mediaDevices.enumerateDevices();
+            const preferred = pickPreferredBuiltInMic(devs);
+            if (preferred?.deviceId) {
+              effectiveMicId = preferred.deviceId;
+              window.electronAPI?.log?.('info', `🛡️ 預熱避開藍牙 HFP，改用內建麥克風: ${preferred.label}`);
+            }
+          } catch { /* ignore */ }
+        }
+        const key = `${effectiveMicId}|${agcOn}`;
         if (warmStreamRef.current && warmKeyRef.current === key) {
           const t0 = warmStreamRef.current.getAudioTracks?.()[0];
           if (t0 && t0.readyState === 'live') return;
@@ -101,12 +112,12 @@ export const useRecording = (modelStatus) => {
           noiseSuppression: true,
           autoGainControl: agcOn,
         };
-        if (savedMicId) constraints.deviceId = { exact: savedMicId };
+        if (effectiveMicId) constraints.deviceId = { exact: effectiveMicId };
         let s;
         try {
           s = await navigator.mediaDevices.getUserMedia({ audio: constraints });
         } catch {
-          if (savedMicId) {
+          if (effectiveMicId) {
             delete constraints.deviceId;
             s = await navigator.mediaDevices.getUserMedia({ audio: constraints });
           } else {
@@ -252,6 +263,17 @@ export const useRecording = (modelStatus) => {
         agcOn = (await window.electronAPI?.getSetting?.('mic_auto_gain', true)) !== false;
       } catch (e) { /* 讀不到就用預設 */ }
 
+      let effectiveMicId = savedMicId;
+      if (!effectiveMicId && navigator.mediaDevices?.enumerateDevices) {
+        try {
+          const devs = await navigator.mediaDevices.enumerateDevices();
+          const preferred = pickPreferredBuiltInMic(devs);
+          if (preferred?.deviceId) {
+            effectiveMicId = preferred.deviceId;
+          }
+        } catch { /* ignore */ }
+      }
+
       const audioConstraints = {
         sampleRate: 16000,
         channelCount: 1,
@@ -262,11 +284,11 @@ export const useRecording = (modelStatus) => {
       // micExactFailedRef：上一次指定這顆麥克風就失敗過了。那條退回路徑很慢
       // （實測 3.7 秒才 resolve，慢到使用者已經按下停止），每次重試只是重複
       // 製造風險，所以這個 session 內直接用預設裝置。
-      if (savedMicId && !micExactFailedRef.current) {
-        audioConstraints.deviceId = { exact: savedMicId };
+      if (effectiveMicId && !micExactFailedRef.current) {
+        audioConstraints.deviceId = { exact: effectiveMicId };
       }
 
-      const desiredKey = `${savedMicId}|${agcOn}`;
+      const desiredKey = `${effectiveMicId}|${agcOn}`;
       let stream = null;
       if (warmStreamRef.current && warmKeyRef.current === desiredKey) {
         const warmTrack = warmStreamRef.current.getAudioTracks?.()[0];

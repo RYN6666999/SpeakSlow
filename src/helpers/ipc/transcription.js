@@ -1,8 +1,39 @@
 const { ipcMain } = require("electron");
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
 const { runVoiceCommand } = require("../commandMode");
 const recovery = require("../recovery");
+const { GroqWhisperClient } = require("../groqWhisperClient");
+
+function persistBufferInBackground(audioData, logger) {
+  try {
+    const { app } = require("electron");
+    const audioDir = path.join(app.getPath("userData"), "audio");
+    const destPath = path.join(audioDir, `rec_${crypto.randomUUID()}.wav`);
+    const buf = Buffer.isBuffer(audioData)
+      ? audioData
+      : audioData instanceof ArrayBuffer
+        ? Buffer.from(audioData)
+        : ArrayBuffer.isView(audioData)
+          ? Buffer.from(audioData.buffer, audioData.byteOffset, audioData.byteLength)
+          : Buffer.from(audioData || []);
+    (async () => {
+      try {
+        await fs.promises.mkdir(audioDir, { recursive: true });
+        await fs.promises.writeFile(destPath, buf);
+      } catch (e) {
+        logger?.warn?.("保存錄音檔失敗:", e?.message || e);
+      }
+    })();
+    return destPath;
+  } catch {
+    return null;
+  }
+}
 
 module.exports = function register(ctx) {
+  const groqWhisper = new GroqWhisperClient(ctx.databaseManager, ctx.logger);
   // 打開「記下來」的筆記檔（用系統預設程式）
   ipcMain.handle("open-notes", async () => {
     try {
@@ -123,8 +154,23 @@ module.exports = function register(ctx) {
     });
   });
 
-  // 音频转录相关
+  // 音频转录相关：優先走 Groq whisper-large-v3-turbo（高精度台灣繁中＋中英夾雜），
+  // 若未設定、需逐句時間軸（SRT）、逾時或斷網，自動無縫退回本機 Sherpa-ONNX。
   ipcMain.handle("transcribe-audio", async (event, audioData, options) => {
+    const opts = options || {};
+    if (!opts.segments && !opts.forceLocal) {
+      const groqResult = await groqWhisper.transcribeAudio(audioData, opts);
+      if (groqResult && groqResult.success) {
+        let persistedAudioPath = null;
+        if (!opts.no_persist && opts.save_audio !== false) {
+          persistedAudioPath = persistBufferInBackground(audioData, ctx.logger);
+        }
+        return {
+          ...groqResult,
+          audio_path: persistedAudioPath,
+        };
+      }
+    }
     // 錄音的持久化由 sherpaManager.transcribeAudio 負責（persistAudioFile，
     // 回傳 audio_path）。這裡不再另存一份 — 之前重複存檔導致每段錄音
     // 落地兩份 WAV，且此處覆蓋 audio_path 讓另一份變成孤兒檔。
