@@ -44,6 +44,7 @@ final class StatusEventBroadcaster {
             close(fd)
             return
         }
+        chmod(socketPath, 0o600)
         self.serverFd = fd
         DispatchQueue.global(qos: .utility).async { [weak self] in
             while let self = self, self.serverFd >= 0 {

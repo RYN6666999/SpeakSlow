@@ -234,23 +234,28 @@ impl SpeakSlowStore {
     pub fn apply_dictionary(text: &str, rules: &[DictRule]) -> String {
         let mut out = text.to_string();
         for rule in rules {
-            if out.contains(&rule.original) {
-                out = out.replace(&rule.original, &rule.replacement);
-            } else {
-                // Simple ASCII case-insensitive fallback for mixed-case terms
-                let lower_out = out.to_lowercase();
-                let lower_orig = rule.original.to_lowercase();
-                if lower_orig.is_ascii() && lower_out.contains(&lower_orig) {
-                    let mut result = String::with_capacity(out.len());
-                    let mut idx = 0;
-                    while let Some(pos) = lower_out[idx..].find(&lower_orig) {
-                        result.push_str(&out[idx..idx + pos]);
-                        result.push_str(&rule.replacement);
-                        idx += pos + lower_orig.len();
+            if rule.original.is_ascii() {
+                // Safe ASCII-only byte-preserving case-insensitive scan (never panics on non-ASCII Unicode)
+                let orig_bytes = rule.original.as_bytes();
+                let mut res = String::with_capacity(out.len());
+                let bytes = out.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if i + orig_bytes.len() <= bytes.len()
+                        && bytes[i..i + orig_bytes.len()].eq_ignore_ascii_case(orig_bytes)
+                    {
+                        res.push_str(&rule.replacement);
+                        i += orig_bytes.len();
+                    } else if let Some(ch) = out[i..].chars().next() {
+                        res.push(ch);
+                        i += ch.len_utf8();
+                    } else {
+                        break;
                     }
-                    result.push_str(&out[idx..]);
-                    out = result;
                 }
+                out = res;
+            } else if out.contains(&rule.original) {
+                out = out.replace(&rule.original, &rule.replacement);
             }
         }
         out

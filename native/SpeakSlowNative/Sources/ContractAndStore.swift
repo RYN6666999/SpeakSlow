@@ -44,6 +44,7 @@ struct VoiceContract: Codable {
             candidates.append(envPath)
         }
         let exeDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+        candidates.append(exeDir.appendingPathComponent("../Resources/voice-engine-contract.json").path)
         candidates.append(exeDir.appendingPathComponent("../../config/voice-engine-contract.json").path)
         candidates.append(exeDir.appendingPathComponent("../config/voice-engine-contract.json").path)
         candidates.append(FileManager.default.currentDirectoryPath + "/config/voice-engine-contract.json")

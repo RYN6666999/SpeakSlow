@@ -9,6 +9,8 @@ final class SpeakSlowEngine {
     private(set) var settings: RuntimeSettings
     private(set) var dictRules: [DictRule]
     private var lastContext = ActiveAppContext(pid: 0, bundleId: "", appName: "", windowTitle: "", selectedText: "")
+    private let stateLock = NSLock()
+    private var generation: UInt64 = 0
     private let workQueue = DispatchQueue(label: "com.speakslow.native.work", qos: .userInitiated)
     private var hotkeyTap: HotkeyTap?
 
@@ -57,35 +59,66 @@ final class SpeakSlowEngine {
     }
 
     private func handleRecordStart() {
-        reloadConfig()
+        stateLock.lock()
+        generation &+= 1
+        let myGen = generation
+        lastContext = ActiveAppContext(pid: 0, bundleId: "", appName: "", windowTitle: "", selectedText: "")
+        stateLock.unlock()
+
         recorder.beginCapture()
         if soundFeedback { MacSystemBridge.playFeedbackSound(start: true) }
         updateState("recording")
         workQueue.async { [weak self] in
             guard let self = self else { return }
-            self.pipeline.prewarm(settings: self.settings)
-            self.lastContext = MacSystemBridge.captureActiveContext()
+            let newSettings = self.store.loadSettings(contract: self.contract)
+            let newDict = self.store.loadDictionary()
+            let ctx = MacSystemBridge.captureActiveContext()
+            self.stateLock.lock()
+            let stillCurrent = (self.generation == myGen)
+            if stillCurrent {
+                self.settings = newSettings
+                self.dictRules = newDict
+                self.lastContext = ctx
+            }
+            self.stateLock.unlock()
+            if stillCurrent {
+                self.pipeline.prewarm(settings: newSettings)
+            }
         }
     }
 
     private func handleRecordCancel() {
+        stateLock.lock()
+        generation &+= 1
+        stateLock.unlock()
         recorder.cancelCapture()
         updateState("idle", detail: "cancelled")
     }
 
     private func handleRecordStop() {
         let audio = recorder.endCapture()
+        stateLock.lock()
+        let myGen = generation
+        stateLock.unlock()
+
         if audio.peak < contract.audio.silence_peak_threshold || audio.durationSec < 0.15 {
             updateState("idle", detail: "silence_gated peak=\(audio.peak)")
             return
         }
         updateState("transcribing")
-        let ctx = self.lastContext
-        let curSettings = self.settings
-        let curDict = self.dictRules
 
         workQueue.async { [weak self] in
             guard let self = self else { return }
+            self.stateLock.lock()
+            guard self.generation == myGen else {
+                self.stateLock.unlock()
+                return
+            }
+            let ctx = self.lastContext
+            let curSettings = self.settings
+            let curDict = self.dictRules
+            self.stateLock.unlock()
+
             var (rawText, engine, asrMs) = self.pipeline.transcribeGroq(wavData: audio.wavData, durationSec: audio.durationSec, settings: curSettings)
             if rawText == nil {
                 let fb = self.pipeline.transcribeAppleOnDeviceFallback(wavData: audio.wavData)
@@ -93,6 +126,12 @@ final class SpeakSlowEngine {
                 engine = fb.engine
                 asrMs += fb.elapsedMs
             }
+
+            self.stateLock.lock()
+            let stillValid1 = (self.generation == myGen)
+            self.stateLock.unlock()
+            guard stillValid1 else { return }
+
             guard let raw = rawText, !raw.isEmpty else {
                 self.updateState("idle", detail: "empty (\(engine))")
                 return
@@ -108,12 +147,19 @@ final class SpeakSlowEngine {
                 settings: curSettings
             )
             let finalText = self.store.applyDictionary(polished, rules: curDict)
+
+            self.stateLock.lock()
+            let stillValid2 = (self.generation == myGen)
+            self.stateLock.unlock()
+            guard stillValid2 else { return }
+
             guard !finalText.isEmpty else {
                 self.updateState("idle", detail: "empty_after_polish")
                 return
             }
 
-            MacSystemBridge.pasteText(finalText, autoEnter: curSettings.autoEnterAfterPaste)
+            let allowEnter = curSettings.autoEnterAfterPaste && curSettings.autoEnterAllowlist.contains(ctx.bundleId)
+            MacSystemBridge.pasteText(finalText, autoEnter: allowEnter)
             if self.soundFeedback { MacSystemBridge.playFeedbackSound(start: false) }
             self.store.saveTranscription(
                 text: finalText,
@@ -125,8 +171,12 @@ final class SpeakSlowEngine {
             print("DONE [\(engine)] asr=\(asrMs)ms ai=\(aiMs)ms chars=\(finalText.count)")
             fflush(stdout)
             self.updateState("done", detail: finalText)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                self.updateState("idle")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self = self else { return }
+                self.stateLock.lock()
+                let isSame = (self.generation == myGen)
+                self.stateLock.unlock()
+                if isSame { self.updateState("idle") }
             }
         }
     }

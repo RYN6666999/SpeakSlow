@@ -127,9 +127,16 @@ fn main() {
     let ipc_holder: Arc<std::sync::Mutex<Option<IpcBroadcaster>>> =
         Arc::new(std::sync::Mutex::new(None));
     let ipc_ref = ipc_holder.clone();
+    let gen_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let cur_state = Arc::new(std::sync::Mutex::new("idle".to_string()));
+    let gen_cmd = gen_counter.clone();
+    let st_cmd = cur_state.clone();
 
     let ipc = IpcBroadcaster::start(&contract.ipc_socket_path, move |cmd| {
         let emit = |s: &str, d: &str| {
+            if let Ok(mut cs) = st_cmd.lock() {
+                *cs = s.to_string();
+            }
             if let Ok(g) = ipc_ref.lock() {
                 if let Some(b) = g.as_ref() {
                     b.emit(s, d);
@@ -137,12 +144,17 @@ fn main() {
             }
         };
         match cmd {
-            ControlCmd::Status => emit("idle", "ready"),
+            ControlCmd::Status => {
+                let s = st_cmd.lock().map(|g| g.clone()).unwrap_or_else(|_| "idle".to_string());
+                emit(&s, "ready");
+            }
             ControlCmd::Cancel => {
+                gen_cmd.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 rec_cmd.cancel_capture();
                 emit("idle", "cancelled");
             }
             ControlCmd::Start => {
+                gen_cmd.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 rec_cmd.begin_capture();
                 emit("recording", "");
                 let c = client_cmd.clone();
@@ -150,6 +162,7 @@ fn main() {
                 thread::spawn(move || c.prewarm(&s));
             }
             ControlCmd::Stop => {
+                let my_gen = gen_cmd.load(std::sync::atomic::Ordering::SeqCst);
                 let audio = rec_cmd.end_capture();
                 if audio.peak < contract_cmd.audio.silence_peak_threshold || audio.duration_sec < 0.15 {
                     emit("idle", "silence_gated");
@@ -160,8 +173,13 @@ fn main() {
                 let st = store_cmd.clone();
                 let ct = contract_cmd.clone();
                 let ipc_w = ipc_ref.clone();
+                let gen_w = gen_cmd.clone();
+                let cur_w = st_cmd.clone();
                 thread::spawn(move || {
                     let emit_bg = |s: &str, d: &str| {
+                        if let Ok(mut cs) = cur_w.lock() {
+                            *cs = s.to_string();
+                        }
                         if let Ok(g) = ipc_w.lock() {
                             if let Some(b) = g.as_ref() {
                                 b.emit(s, d);
@@ -171,6 +189,9 @@ fn main() {
                     let settings = st.load_settings(&ct);
                     let dict = st.load_dictionary();
                     let (raw_opt, engine, _) = c.transcribe(&audio.wav_data, audio.duration_sec, &settings);
+                    if gen_w.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
+                        return;
+                    }
                     let Some(raw) = raw_opt.filter(|s| !s.is_empty()) else {
                         emit_bg("idle", engine);
                         return;
@@ -178,11 +199,16 @@ fn main() {
                     let d1 = SpeakSlowStore::apply_dictionary(&raw, &dict);
                     emit_bg("polishing", "");
                     let (polished, _) = c.proofread(&d1, "", "", "", &settings);
+                    if gen_w.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
+                        return;
+                    }
                     let final_text = SpeakSlowStore::apply_dictionary(&polished, &dict);
                     st.save_transcription(&final_text, &raw, &final_text, audio.duration_sec, audio.wav_data.len());
                     emit_bg("done", &final_text);
                     thread::sleep(Duration::from_millis(500));
-                    emit_bg("idle", "");
+                    if gen_w.load(std::sync::atomic::Ordering::SeqCst) == my_gen {
+                        emit_bg("idle", "");
+                    }
                 });
             }
         }

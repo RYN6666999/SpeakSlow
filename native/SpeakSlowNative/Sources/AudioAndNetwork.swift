@@ -90,12 +90,15 @@ final class CoreAudioRecorder {
         let cb: AudioQueueInputCallback = { inUserData, inAQ, inBuffer, _, inNumPackets, _ in
             guard let ptr = inUserData else { return }
             let rec = Unmanaged<CoreAudioRecorder>.fromOpaque(ptr).takeUnretainedValue()
-            if rec.isCapturing && inNumPackets > 0 {
+            if inNumPackets > 0 {
                 let count = Int(inNumPackets)
                 let bufPtr = inBuffer.pointee.mAudioData.assumingMemoryBound(to: Int16.self)
-                rec.lock.lock()
-                rec.samples.append(contentsOf: UnsafeBufferPointer(start: bufPtr, count: count))
-                rec.lock.unlock()
+                if rec.lock.try() {
+                    if rec.isCapturing {
+                        rec.samples.append(contentsOf: UnsafeBufferPointer(start: bufPtr, count: count))
+                    }
+                    rec.lock.unlock()
+                }
             }
             AudioQueueEnqueueBuffer(inAQ, inBuffer, 0, nil)
         }

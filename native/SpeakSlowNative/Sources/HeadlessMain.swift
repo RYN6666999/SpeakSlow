@@ -32,8 +32,14 @@ struct HeadlessEntry {
             exit(engine.runSelfTest(wavPath: selfTestWav))
         }
 
-        signal(SIGINT) { _ in CFRunLoopStop(CFRunLoopGetMain()) }
-        signal(SIGTERM) { _ in CFRunLoopStop(CFRunLoopGetMain()) }
+        signal(SIGINT, SIG_IGN)
+        signal(SIGTERM, SIG_IGN)
+        let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+        let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        sigInt.setEventHandler { CFRunLoopStop(CFRunLoopGetMain()) }
+        sigTerm.setEventHandler { CFRunLoopStop(CFRunLoopGetMain()) }
+        sigInt.resume()
+        sigTerm.resume()
 
         _ = engine.startDaemon()
         CFRunLoopRun()

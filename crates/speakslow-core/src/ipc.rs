@@ -1,9 +1,10 @@
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub enum ControlCmd {
     Start,
@@ -30,11 +31,15 @@ impl IpcBroadcaster {
         let on_cmd = Arc::new(on_cmd);
 
         if let Ok(listener) = UnixListener::bind(socket_path) {
+            let _ = std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600));
             thread::spawn(move || {
                 for stream in listener.incoming().flatten() {
                     if let Ok(writer) = stream.try_clone() {
+                        let _ = writer.set_write_timeout(Some(Duration::from_millis(200)));
                         if let Ok(mut g) = clients_accept.lock() {
-                            g.push(writer);
+                            if g.len() < 16 {
+                                g.push(writer);
+                            }
                         }
                     }
                     let cb = on_cmd.clone();
