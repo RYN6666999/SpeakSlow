@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 final class SpeakSlowAppDelegate: NSObject, NSApplicationDelegate {
@@ -7,6 +8,9 @@ final class SpeakSlowAppDelegate: NSObject, NSApplicationDelegate {
     private var stateMenuItem: NSMenuItem?
     private var pillPanel: NSPanel?
     private var pillLabel: NSTextField?
+    private var sigTermSource: DispatchSourceSignal?
+    private var sigIntSource: DispatchSourceSignal?
+    private var wakeObserver: NSObjectProtocol?
 
     init(engine: SpeakSlowEngine) {
         self.engine = engine
@@ -15,12 +19,40 @@ final class SpeakSlowAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMenuBar()
+        installSignalHandlers()
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.engine.handleSystemWake()
+        }
         engine.onStateChange = { [weak self] state, detail in
             DispatchQueue.main.async {
                 self?.updateUI(state: state, detail: detail)
             }
         }
         _ = engine.startDaemon()
+    }
+
+    private func installSignalHandlers() {
+        signal(SIGTERM, SIG_IGN)
+        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        term.setEventHandler { [weak self] in
+            self?.engine.shutdown()
+            exit(0)
+        }
+        term.resume()
+        self.sigTermSource = term
+
+        signal(SIGINT, SIG_IGN)
+        let intr = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+        intr.setEventHandler { [weak self] in
+            self?.engine.shutdown()
+            exit(0)
+        }
+        intr.resume()
+        self.sigIntSource = intr
     }
 
     private func setupMenuBar() {
@@ -170,11 +202,19 @@ struct AppKitEntry {
             i += 1
         }
 
-        let engine = SpeakSlowEngine(contractPath: contractPath, soundFeedback: false)
         if isSelfTest {
+            let engine = SpeakSlowEngine(contractPath: contractPath, soundFeedback: false)
             exit(engine.runSelfTest(wavPath: selfTestWav))
         }
 
+        // Single-instance flock guard so duplicate launches never unlink the active socket or double-hook keys
+        let lockFd = open("/tmp/speakslow-native.lock", O_CREAT | O_RDWR, 0o600)
+        if lockFd < 0 || flock(lockFd, LOCK_EX | LOCK_NB) != 0 {
+            fputs("SpeakSlowNative already running; exiting duplicate instance.\n", stderr)
+            exit(0)
+        }
+
+        let engine = SpeakSlowEngine(contractPath: contractPath, soundFeedback: false)
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let delegate = SpeakSlowAppDelegate(engine: engine)

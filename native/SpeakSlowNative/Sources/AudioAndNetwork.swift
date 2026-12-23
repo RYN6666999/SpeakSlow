@@ -197,6 +197,21 @@ final class CoreAudioRecorder {
         return (peak, dur)
     }
 
+    func isQueueRunning() -> Bool {
+        guard let aq = queue else { return false }
+        var running: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let st = AudioQueueGetProperty(aq, kAudioQueueProperty_IsRunning, &running, &size)
+        return st == noErr && running != 0
+    }
+
+    @discardableResult
+    func ensureWarm(preferBuiltIn: Bool = true) -> OSStatus {
+        if isQueueRunning() { return noErr }
+        shutdown()
+        return startWarm(preferBuiltIn: preferBuiltIn)
+    }
+
     func shutdown() {
         if let aq = queue {
             AudioQueueStop(aq, true)

@@ -16,6 +16,9 @@ final class SpeakSlowEngine {
 
     var onStateChange: ((String, String) -> Void)?
     let soundFeedback: Bool
+    private(set) var lastAqStatus: OSStatus = 0
+    private(set) var lastTapOk: Bool = false
+    private let stateFilePath = "/tmp/speakslow-native-state.json"
 
     init(contractPath: String? = nil, soundFeedback: Bool = true) {
         self.contract = VoiceContract.load(explicitPath: contractPath)
@@ -28,14 +31,41 @@ final class SpeakSlowEngine {
         self.soundFeedback = soundFeedback
     }
 
+    private func writeStateFile(_ state: String, detail: String = "") {
+        let payload: [String: Any] = [
+            "pid": Int(getpid()),
+            "state": state,
+            "tap_ok": lastTapOk,
+            "aq_status": Int(lastAqStatus),
+            "detail": detail,
+            "ts": Int(Date().timeIntervalSince1970 * 1000)
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        let url = URL(fileURLWithPath: stateFilePath)
+        try? data.write(to: url, options: .atomic)
+    }
+
     private func updateState(_ state: String, detail: String = "") {
+        writeStateFile(state, detail: detail)
         ipc.emit(state: state, detail: detail)
         onStateChange?(state, detail)
+    }
+
+    func handleSystemWake() {
+        let prev = lastAqStatus
+        let st = recorder.ensureWarm(preferBuiltIn: contract.audio.prefer_builtin_mic)
+        lastAqStatus = st
+        if prev != st || st != noErr {
+            print("WAKE check | aq_status=\(st)")
+            fflush(stdout)
+        }
+        writeStateFile(lastTapOk ? "idle" : "permission_required", detail: "wake")
     }
 
     func startDaemon() -> Bool {
         ipc.start()
         let aqStatus = recorder.startWarm(preferBuiltIn: contract.audio.prefer_builtin_mic)
+        self.lastAqStatus = aqStatus
         print("SpeakSlowEngine started | pid=\(getpid()) | aq_status=\(aqStatus) | trigger=\(settings.typelessTrigger) | mode=\(settings.typelessMode) | dict=\(dictRules.count)")
         fflush(stdout)
 
@@ -46,6 +76,7 @@ final class SpeakSlowEngine {
         self.hotkeyTap = tap
 
         let ok = tap.start()
+        self.lastTapOk = ok
         if !ok {
             fputs("WARN: CGEventTap requires Accessibility permission for this binary.\n", stderr)
             updateState("permission_required", detail: "CGEventTap failed")
