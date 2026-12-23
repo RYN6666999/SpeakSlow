@@ -31,6 +31,8 @@ pub struct AsrCfg {
     pub core_terms: Vec<String>,
     pub domain_glossary: Vec<String>,
     pub hallucination_patterns: Vec<String>,
+    #[serde(default)]
+    pub hallucination_exact_patterns: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -41,6 +43,8 @@ pub struct ProofreadCfg {
     pub temperature: f64,
     pub engineering_system_prompt: String,
     pub selection_rewrite_system_prompt: String,
+    #[serde(default)]
+    pub selection_rewrite_intent_keywords: Vec<String>,
 }
 
 impl VoiceContract {

@@ -189,6 +189,23 @@ final class SpeakSlowEngine {
         print("Models: asr=\(settings.asrModel) | ai=\(settings.aiModel) | mode=\(settings.typelessMode) | trigger=\(settings.typelessTrigger)")
         print("Dictionary rules loaded: \(dictRules.count)")
 
+        // Deterministic P1 rule assertions (hallucination exact-vs-prefix & selection rewrite intent guard)
+        let p1Ok = pipeline.isHallucination("，訂閱。", durationSec: 2.0)
+            && pipeline.isHallucination("點讚！", durationSec: 2.0)
+            && pipeline.isHallucination("MBC", durationSec: 2.0)
+            && pipeline.isHallucination("字幕由某某提供", durationSec: 2.0)
+            && !pipeline.isHallucination("訂閱這個方案很划算", durationSec: 2.0)
+            && !pipeline.isHallucination("點讚數突破一萬", durationSec: 2.0)
+            && !pipeline.isHallucination("MBC新聞報導", durationSec: 2.0)
+            && !pipeline.shouldSelectionRewrite(rawText: "我等等去買晚餐", selectedText: "Hello world")
+            && pipeline.shouldSelectionRewrite(rawText: "幫我翻譯成繁體中文", selectedText: "Hello world")
+            && pipeline.shouldSelectionRewrite(rawText: "please polish this", selectedText: "Hello world")
+        if !p1Ok {
+            print("FAIL: P1 hallucination / selection-rewrite guard assertions failed")
+            return 3
+        }
+        print("P1 rules check: PASSED (hallucination exact-vs-prefix + selection-rewrite intent guard)")
+
         guard let path = wavPath, let wav = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
             print("No WAV provided; config + DB check PASSED.")
             return 0

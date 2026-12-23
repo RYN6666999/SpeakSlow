@@ -26,9 +26,12 @@ impl GroqClient {
             .call();
     }
 
-    fn is_hallucination(&self, text: &str, duration_sec: f64) -> bool {
-        let cleaned = text.trim().trim_end_matches(|c: char| {
-            matches!(c, '。' | '！' | '!' | '？' | '?' | ',' | '.' | '，' | ' ')
+    pub fn is_hallucination(&self, text: &str, duration_sec: f64) -> bool {
+        let cleaned = text.trim().trim_matches(|c: char| {
+            matches!(
+                c,
+                '。' | '！' | '!' | '？' | '?' | ',' | '.' | '，' | ' ' | '、' | '：' | ':' | '；' | ';'
+            )
         });
         if cleaned.is_empty() {
             return true;
@@ -40,8 +43,29 @@ impl GroqClient {
                     return true;
                 }
             }
+            for exact in &self.contract.asr.hallucination_exact_patterns {
+                if lower == exact.to_lowercase() {
+                    return true;
+                }
+            }
         }
         false
+    }
+
+    pub fn should_selection_rewrite(&self, raw_text: &str, selected_text: &str) -> bool {
+        let sel_len = selected_text.chars().count();
+        if selected_text.is_empty() || !(2..=4000).contains(&sel_len) || raw_text.chars().count() > 80 {
+            return false;
+        }
+        if self.contract.proofread.selection_rewrite_intent_keywords.is_empty() {
+            return false;
+        }
+        let lower = raw_text.to_lowercase();
+        self.contract
+            .proofread
+            .selection_rewrite_intent_keywords
+            .iter()
+            .any(|kw| lower.contains(&kw.to_lowercase()))
     }
 
     pub fn transcribe(
@@ -124,10 +148,7 @@ impl GroqClient {
             return (raw_text.to_string(), 0);
         }
 
-        let is_rewrite = !selected_text.is_empty()
-            && selected_text.chars().count() >= 2
-            && selected_text.chars().count() <= 4000
-            && raw_text.chars().count() <= 80;
+        let is_rewrite = self.should_selection_rewrite(raw_text, selected_text);
 
         let (sys_prompt, user_prompt) = if is_rewrite {
             (
@@ -201,5 +222,40 @@ impl GroqClient {
             }
         }
         (raw_text.to_string(), ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::VoiceContract;
+
+    fn load_client() -> GroqClient {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/voice-engine-contract.json");
+        let contract = VoiceContract::load(Some(path)).expect("load contract");
+        GroqClient::new(contract)
+    }
+
+    #[test]
+    fn hallucination_exact_vs_prefix_and_leading_punct() {
+        let c = load_client();
+        assert!(c.is_hallucination("，訂閱。", 2.0));
+        assert!(c.is_hallucination("點讚！", 2.0));
+        assert!(c.is_hallucination("MBC", 2.0));
+        assert!(c.is_hallucination("字幕由某某提供", 2.0));
+        assert!(!c.is_hallucination("訂閱這個方案很划算", 2.0));
+        assert!(!c.is_hallucination("點讚數突破一萬", 2.0));
+        assert!(!c.is_hallucination("MBC新聞報導", 2.0));
+        assert!(!c.is_hallucination("訂閱", 6.0));
+    }
+
+    #[test]
+    fn selection_rewrite_requires_intent_keyword() {
+        let c = load_client();
+        assert!(!c.should_selection_rewrite("我等等去買晚餐", "Hello world"));
+        assert!(c.should_selection_rewrite("幫我翻譯成繁體中文", "Hello world"));
+        assert!(c.should_selection_rewrite("把這段改寫得更正式", "Hello world"));
+        assert!(c.should_selection_rewrite("please polish this", "Hello world"));
+        assert!(!c.should_selection_rewrite("幫我翻譯成繁體中文", ""));
     }
 }

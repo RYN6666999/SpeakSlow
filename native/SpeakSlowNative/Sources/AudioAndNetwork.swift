@@ -230,14 +230,32 @@ final class GroqPipeline {
     }
 
     func isHallucination(_ text: String, durationSec: Double) -> Bool {
-        let cleaned = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "。！!？?,.，")))
+        let punctSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "。！!？?,.，、：:；;"))
+        let cleaned = text.trimmingCharacters(in: punctSet)
         if cleaned.isEmpty { return true }
         if durationSec <= 5.0 {
+            let lower = cleaned.lowercased()
             for pat in contract.asr.hallucination_patterns {
-                if cleaned.lowercased().hasPrefix(pat.lowercased()) { return true }
+                if lower.hasPrefix(pat.lowercased()) { return true }
+            }
+            for exact in contract.asr.hallucination_exact_patterns ?? [] {
+                if lower == exact.lowercased() { return true }
             }
         }
         return false
+    }
+
+    func shouldSelectionRewrite(rawText: String, selectedText: String) -> Bool {
+        guard !selectedText.isEmpty,
+              selectedText.count >= 2,
+              selectedText.count <= 4000,
+              rawText.count <= 80 else {
+            return false
+        }
+        let keywords = contract.proofread.selection_rewrite_intent_keywords ?? []
+        guard !keywords.isEmpty else { return false }
+        let lower = rawText.lowercased()
+        return keywords.contains { lower.contains($0.lowercased()) }
     }
 
     func transcribeGroq(wavData: Data, durationSec: Double, settings: RuntimeSettings) -> (text: String?, engine: String, elapsedMs: Int) {
@@ -334,7 +352,7 @@ final class GroqPipeline {
             return (rawText, 0)
         }
 
-        let isSelectionRewrite = !selectedText.isEmpty && selectedText.count >= 2 && selectedText.count <= 4000 && rawText.count <= 80
+        let isSelectionRewrite = shouldSelectionRewrite(rawText: rawText, selectedText: selectedText)
         let sysPrompt: String
         let userPrompt: String
         if isSelectionRewrite {

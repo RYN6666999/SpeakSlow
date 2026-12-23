@@ -101,6 +101,28 @@ enum MacSystemBridge {
         AudioServicesPlaySystemSound(start ? 1104 : 1057)
     }
 
+    /// Resolve bundleIdentifier for a PID using proc_pidpath + Bundle (zero AppKit overhead).
+    static func bundleIdentifier(forPid pid: pid_t) -> String {
+        guard pid > 0 else { return "" }
+        var buf = [CChar](repeating: 0, count: 4096) // PROC_PIDPATHINFO_MAXSIZE
+        let len = proc_pidpath(pid, &buf, UInt32(buf.count))
+        guard len > 0 else { return "" }
+        let execPath = String(cString: buf)
+        var url = URL(fileURLWithPath: execPath)
+        for _ in 0..<8 {
+            if url.pathExtension == "app" {
+                if let bid = Bundle(url: url)?.bundleIdentifier, !bid.isEmpty {
+                    return bid
+                }
+                break
+            }
+            let parent = url.deletingLastPathComponent()
+            if parent.path == url.path { break }
+            url = parent
+        }
+        return ""
+    }
+
     static func captureActiveContext() -> ActiveAppContext {
         let systemWide = AXUIElementCreateSystemWide()
         var focusedAppRef: CFTypeRef?
@@ -111,6 +133,7 @@ enum MacSystemBridge {
         let appEl = focusedApp as! AXUIElement
         var pid: pid_t = 0
         AXUIElementGetPid(appEl, &pid)
+        let bundleId = bundleIdentifier(forPid: pid)
 
         var titleRef: CFTypeRef?
         var appName = ""
@@ -141,21 +164,89 @@ enum MacSystemBridge {
             }
         }
 
-        return ActiveAppContext(pid: pid, bundleId: "", appName: appName, windowTitle: windowTitle, selectedText: selectedText)
+        return ActiveAppContext(pid: pid, bundleId: bundleId, appName: appName, windowTitle: windowTitle, selectedText: selectedText)
+    }
+
+    private struct ClipboardItemBackup {
+        let flavors: [(String, Data)]
+    }
+
+    private static func snapshotPasteboard(_ pb: Pasteboard, maxTotalBytes: Int = 16 * 1024 * 1024) -> [ClipboardItemBackup] {
+        PasteboardSynchronize(pb)
+        var itemCount: Int = 0
+        guard PasteboardGetItemCount(pb, &itemCount) == noErr, itemCount > 0 else { return [] }
+        var backups: [ClipboardItemBackup] = []
+        var totalBytes = 0
+        for idx in 1...itemCount {
+            var itemID: PasteboardItemID?
+            guard PasteboardGetItemIdentifier(pb, idx, &itemID) == noErr, let id = itemID else { continue }
+            var flavorsCF: CFArray?
+            guard PasteboardCopyItemFlavors(pb, id, &flavorsCF) == noErr,
+                  let flavorList = flavorsCF as? [String] else { continue }
+            var savedFlavors: [(String, Data)] = []
+            for flavor in flavorList {
+                var dataRef: CFData?
+                if PasteboardCopyItemFlavorData(pb, id, flavor as CFString, &dataRef) == noErr,
+                   let cfData = dataRef {
+                    let d = cfData as Data
+                    if totalBytes + d.count <= maxTotalBytes {
+                        savedFlavors.append((flavor, d))
+                        totalBytes += d.count
+                    }
+                }
+            }
+            if !savedFlavors.isEmpty {
+                backups.append(ClipboardItemBackup(flavors: savedFlavors))
+            }
+        }
+        return backups
+    }
+
+    private static func restorePasteboard(_ pb: Pasteboard, backup: [ClipboardItemBackup]) {
+        guard !backup.isEmpty else { return }
+        let flags = PasteboardSynchronize(pb)
+        // Abort restore if user or another app modified the clipboard after our paste.
+        if (flags.rawValue & PasteboardSyncFlags.modified.rawValue) != 0 { return }
+        guard PasteboardClear(pb) == noErr else { return }
+        for (i, item) in backup.enumerated() {
+            let itemID = PasteboardItemID(bitPattern: i + 1)!
+            for (flavor, data) in item.flavors {
+                PasteboardPutItemFlavor(pb, itemID, flavor as CFString, data as CFData, [])
+            }
+        }
+        PasteboardSynchronize(pb)
     }
 
     static func pasteText(_ text: String, autoEnter: Bool = false) {
-        // Use pbcopy so we never have to link/init AppKit NSPasteboard in --headless mode!
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pbcopy")
-        let pipe = Pipe()
-        proc.standardInput = pipe
-        if (try? proc.run()) != nil {
-            if let data = text.data(using: .utf8) {
-                pipe.fileHandleForWriting.write(data)
+        // Use Carbon/HIServices PasteboardRef (ApplicationServices) so we get full multi-flavor
+        // backup/restore with zero AppKit overhead and zero subprocess spawning.
+        var pbRef: Pasteboard?
+        let hasPB = (PasteboardCreate("com.apple.pasteboard.clipboard" as CFString, &pbRef) == noErr)
+        var backup: [ClipboardItemBackup] = []
+
+        if hasPB, let pb = pbRef, let utf8Data = text.data(using: .utf8) {
+            backup = snapshotPasteboard(pb)
+            PasteboardClear(pb)
+            PasteboardPutItemFlavor(
+                pb,
+                PasteboardItemID(bitPattern: 1)!,
+                "public.utf8-plain-text" as CFString,
+                utf8Data as CFData,
+                []
+            )
+            PasteboardSynchronize(pb)
+        } else {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/pbcopy")
+            let pipe = Pipe()
+            proc.standardInput = pipe
+            if (try? proc.run()) != nil {
+                if let data = text.data(using: .utf8) {
+                    pipe.fileHandleForWriting.write(data)
+                }
+                try? pipe.fileHandleForWriting.close()
+                proc.waitUntilExit()
             }
-            try? pipe.fileHandleForWriting.close()
-            proc.waitUntilExit()
         }
 
         // Wait briefly for Right Alt/Ctrl modifier release
@@ -184,6 +275,12 @@ enum MacSystemBridge {
                 down.post(tap: .cghidEventTap)
                 usleep(10_000)
                 up.post(tap: .cghidEventTap)
+            }
+        }
+
+        if hasPB, let pb = pbRef, !backup.isEmpty {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.35) {
+                restorePasteboard(pb, backup: backup)
             }
         }
     }

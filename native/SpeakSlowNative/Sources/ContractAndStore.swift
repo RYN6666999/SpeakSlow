@@ -17,6 +17,7 @@ struct VoiceContract: Codable {
         let core_terms: [String]
         let domain_glossary: [String]
         let hallucination_patterns: [String]
+        let hallucination_exact_patterns: [String]?
     }
     struct ProofreadCfg: Codable {
         let default_model: String
@@ -25,6 +26,7 @@ struct VoiceContract: Codable {
         let temperature: Double
         let engineering_system_prompt: String
         let selection_rewrite_system_prompt: String
+        let selection_rewrite_intent_keywords: [String]?
         let engineering_apps: [String]
         let chat_apps: [String]
         let browser_apps: [String]
