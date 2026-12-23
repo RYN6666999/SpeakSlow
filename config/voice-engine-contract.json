@@ -8,7 +8,7 @@
     "channels": 1,
     "bits_per_sample": 16,
     "prefer_builtin_mic": true,
-    "silence_peak_threshold": 180
+    "silence_peak_threshold": 600
   },
   "asr": {
     "provider": "groq",
@@ -93,7 +93,8 @@
       "MBC",
       "字幕",
       "感謝",
-      "謝謝"
+      "謝謝",
+      "是否有意義"
     ]
   },
   "proofread": {
