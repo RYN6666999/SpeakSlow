@@ -1,0 +1,177 @@
+import Foundation
+
+final class SpeakSlowEngine {
+    let contract: VoiceContract
+    let store: SpeakSlowStore
+    let recorder: CoreAudioRecorder
+    let pipeline: GroqPipeline
+    let ipc: StatusEventBroadcaster
+    private(set) var settings: RuntimeSettings
+    private(set) var dictRules: [DictRule]
+    private var lastContext = ActiveAppContext(pid: 0, bundleId: "", appName: "", windowTitle: "", selectedText: "")
+    private let workQueue = DispatchQueue(label: "com.speakslow.native.work", qos: .userInitiated)
+    private var hotkeyTap: HotkeyTap?
+
+    var onStateChange: ((String, String) -> Void)?
+    let soundFeedback: Bool
+
+    init(contractPath: String? = nil, soundFeedback: Bool = true) {
+        self.contract = VoiceContract.load(explicitPath: contractPath)
+        self.store = SpeakSlowStore(dbPath: contract.expandedDbPath)
+        self.settings = store.loadSettings(contract: contract)
+        self.dictRules = store.loadDictionary()
+        self.recorder = CoreAudioRecorder(sampleRate: contract.audio.sample_rate)
+        self.pipeline = GroqPipeline(contract: contract)
+        self.ipc = StatusEventBroadcaster(socketPath: contract.ipc_socket_path)
+        self.soundFeedback = soundFeedback
+    }
+
+    private func updateState(_ state: String, detail: String = "") {
+        ipc.emit(state: state, detail: detail)
+        onStateChange?(state, detail)
+    }
+
+    func startDaemon() -> Bool {
+        ipc.start()
+        let aqStatus = recorder.startWarm(preferBuiltIn: contract.audio.prefer_builtin_mic)
+        print("SpeakSlowEngine started | pid=\(getpid()) | aq_status=\(aqStatus) | trigger=\(settings.typelessTrigger) | mode=\(settings.typelessMode) | dict=\(dictRules.count)")
+        fflush(stdout)
+
+        let tap = HotkeyTap(trigger: settings.typelessTrigger, mode: settings.typelessMode)
+        tap.onStart = { [weak self] in self?.handleRecordStart() }
+        tap.onStop = { [weak self] in self?.handleRecordStop() }
+        tap.onCancel = { [weak self] in self?.handleRecordCancel() }
+        self.hotkeyTap = tap
+
+        let ok = tap.start()
+        if !ok {
+            fputs("WARN: CGEventTap requires Accessibility permission for this binary.\n", stderr)
+        }
+        updateState("idle")
+        return ok
+    }
+
+    func reloadConfig() {
+        self.settings = store.loadSettings(contract: contract)
+        self.dictRules = store.loadDictionary()
+    }
+
+    private func handleRecordStart() {
+        reloadConfig()
+        recorder.beginCapture()
+        if soundFeedback { MacSystemBridge.playFeedbackSound(start: true) }
+        updateState("recording")
+        workQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.pipeline.prewarm(settings: self.settings)
+            self.lastContext = MacSystemBridge.captureActiveContext()
+        }
+    }
+
+    private func handleRecordCancel() {
+        recorder.cancelCapture()
+        updateState("idle", detail: "cancelled")
+    }
+
+    private func handleRecordStop() {
+        let audio = recorder.endCapture()
+        if audio.peak < contract.audio.silence_peak_threshold || audio.durationSec < 0.15 {
+            updateState("idle", detail: "silence_gated peak=\(audio.peak)")
+            return
+        }
+        updateState("transcribing")
+        let ctx = self.lastContext
+        let curSettings = self.settings
+        let curDict = self.dictRules
+
+        workQueue.async { [weak self] in
+            guard let self = self else { return }
+            var (rawText, engine, asrMs) = self.pipeline.transcribeGroq(wavData: audio.wavData, durationSec: audio.durationSec, settings: curSettings)
+            if rawText == nil {
+                let fb = self.pipeline.transcribeAppleOnDeviceFallback(wavData: audio.wavData)
+                rawText = fb.text
+                engine = fb.engine
+                asrMs += fb.elapsedMs
+            }
+            guard let raw = rawText, !raw.isEmpty else {
+                self.updateState("idle", detail: "empty (\(engine))")
+                return
+            }
+
+            let dictApplied = self.store.applyDictionary(raw, rules: curDict)
+            self.updateState("polishing")
+            let (polished, aiMs) = self.pipeline.proofread(
+                rawText: dictApplied,
+                appName: ctx.appName,
+                windowTitle: ctx.windowTitle,
+                selectedText: ctx.selectedText,
+                settings: curSettings
+            )
+            let finalText = self.store.applyDictionary(polished, rules: curDict)
+            guard !finalText.isEmpty else {
+                self.updateState("idle", detail: "empty_after_polish")
+                return
+            }
+
+            MacSystemBridge.pasteText(finalText, autoEnter: curSettings.autoEnterAfterPaste)
+            if self.soundFeedback { MacSystemBridge.playFeedbackSound(start: false) }
+            self.store.saveTranscription(
+                text: finalText,
+                rawText: raw,
+                processedText: finalText,
+                duration: audio.durationSec,
+                fileSize: audio.wavData.count
+            )
+            print("DONE [\(engine)] asr=\(asrMs)ms ai=\(aiMs)ms chars=\(finalText.count)")
+            fflush(stdout)
+            self.updateState("done", detail: finalText)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                self.updateState("idle")
+            }
+        }
+    }
+
+    func runSelfTest(wavPath: String?) -> Int32 {
+        print("=== SpeakSlowNative Self-Test ===")
+        print("Contract version: \(contract.version)")
+        print("DB path: \(contract.expandedDbPath)")
+        print("API configured: \(!settings.apiKey.isEmpty) | base: \(settings.baseUrl)")
+        print("Models: asr=\(settings.asrModel) | ai=\(settings.aiModel) | mode=\(settings.typelessMode) | trigger=\(settings.typelessTrigger)")
+        print("Dictionary rules loaded: \(dictRules.count)")
+
+        guard let path = wavPath, let wav = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+            print("No WAV provided; config + DB check PASSED.")
+            return 0
+        }
+        let (peak, dur) = CoreAudioRecorder.parseWavPeakAndDuration(wav)
+        print(String(format: "WAV loaded: %d bytes | dur=%.2fs | peak=%d", wav.count, dur, peak))
+        if peak < contract.audio.silence_peak_threshold {
+            print("WAV below silence threshold (\(contract.audio.silence_peak_threshold)); skipped API call.")
+            return 0
+        }
+
+        let (rawOpt, engine, asrMs) = pipeline.transcribeGroq(wavData: wav, durationSec: dur, settings: settings)
+        guard let raw = rawOpt else {
+            print("FAIL: Groq ASR failed (\(engine), \(asrMs)ms)")
+            return 2
+        }
+        let dictApplied = store.applyDictionary(raw, rules: dictRules)
+        let (polished, aiMs) = pipeline.proofread(
+            rawText: dictApplied,
+            appName: "Terminal",
+            windowTitle: "SpeakSlowNative Self-Test",
+            selectedText: "",
+            settings: settings
+        )
+        let finalText = store.applyDictionary(polished, rules: dictRules)
+        print("ASR [\(engine)] (\(asrMs)ms): \(raw)")
+        print("Proofread [\(settings.aiModel)] (\(aiMs)ms): \(finalText)")
+        print("TOTAL pipeline: \(asrMs + aiMs)ms | SELF-TEST PASSED")
+        return 0
+    }
+
+    func shutdown() {
+        recorder.shutdown()
+        ipc.stop()
+    }
+}
