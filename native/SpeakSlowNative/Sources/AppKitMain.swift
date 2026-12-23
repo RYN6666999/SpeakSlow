@@ -115,6 +115,10 @@ final class SpeakSlowAppDelegate: NSObject, NSApplicationDelegate {
             statusItem?.button?.title = "✅"
             stateMenuItem?.title = "已貼上"
             showPill("✅ 已貼上", accent: .systemGreen)
+        case "permission_required":
+            statusItem?.button?.title = "⚠️"
+            stateMenuItem?.title = "⚠️ 需開啟輔助使用／輸入監控權限"
+            showPill("⚠️ 無法監聽右 Alt（請檢查權限）", accent: .systemOrange)
         default:
             statusItem?.button?.title = "🎙"
             stateMenuItem?.title = "聲聲慢 Native・待命中"

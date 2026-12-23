@@ -48,6 +48,8 @@ final class SpeakSlowEngine {
         let ok = tap.start()
         if !ok {
             fputs("WARN: CGEventTap requires Accessibility permission for this binary.\n", stderr)
+            updateState("permission_required", detail: "CGEventTap failed")
+            return false
         }
         updateState("idle")
         return ok
