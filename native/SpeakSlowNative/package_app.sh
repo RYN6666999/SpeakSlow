@@ -50,6 +50,13 @@ cat << 'EOF' > "$CONTENTS/Info.plist"
 </plist>
 EOF
 
-codesign --force --deep --sign - "$APP_DIR" 2>&1 || true
+SIGN_ID="${SPEAKSLOW_CODESIGN_ID:-GG-Local-CodeSign}"
+if security find-identity -v -p codesigning 2>/dev/null | grep -q "\"$SIGN_ID\""; then
+  echo "Signing with identity: $SIGN_ID"
+  codesign --force --deep --sign "$SIGN_ID" "$APP_DIR" 2>&1
+else
+  echo "Identity $SIGN_ID not found; falling back to ad-hoc signing"
+  codesign --force --deep --sign - "$APP_DIR" 2>&1 || true
+fi
 ls -lh "$APP_DIR/Contents/MacOS/SpeakSlowNative"
 echo "Packaged: $APP_DIR"
