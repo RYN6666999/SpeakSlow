@@ -1,5 +1,6 @@
 use crate::contract::{RuntimeSettings, VoiceContract};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub struct GroqClient {
@@ -9,9 +10,11 @@ pub struct GroqClient {
 
 impl GroqClient {
     pub fn new(contract: VoiceContract) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(3))
-            .build();
+        let mut builder = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3));
+        if let Ok(tls) = native_tls::TlsConnector::new() {
+            builder = builder.tls_connector(Arc::new(tls));
+        }
+        let agent = builder.build();
         Self { agent, contract }
     }
 

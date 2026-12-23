@@ -6,6 +6,7 @@ description = "Cross-platform ultra-low-memory Rust headless voice core for Spea
 
 [dependencies]
 cpal = "0.15"
+native-tls = "0.2"
 rusqlite = "0.32"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
